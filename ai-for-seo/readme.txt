@@ -4,7 +4,7 @@ Contributors: spacecodes
 Donate link: https://spa.ce.codes
 Requires at least: 6.6
 Tested up to: 7.1
-Stable tag: 2.6.3
+Stable tag: 2.6.4
 Requires PHP: 7.4
 License: GPL-2.0-or-later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
@@ -189,7 +189,7 @@ Yes. The free plan provides 100 Credits so you can test AI-generated SEO content
 A download link for your invoice is included in the confirmation email sent after each purchase. If you have an active subscription, you can also download invoices in WordPress under *SOOZ - AI for SEO* > Account > Manage Subscription / Invoices.
 
 = Does *SOOZ - AI for SEO* support WPML and multilingual websites? =
-Yes. The plugin supports multilingual websites and WPML. For media attributes, the Automatic language setting analyzes image usage context first. If the context is unavailable or unclear, it falls back to the WPML language when available, then to the system language.
+Yes. The plugin supports multilingual websites and WPML. For media attributes, the Automatic language setting analyzes image usage context first. If the context is unavailable or unclear, it falls back to the WPML language when available, then to the system language. When you translate a post with WPML, its saved SOOZ SEO fields appear individually in the translation job and can be translated manually or automatically.
 
 = Does *SOOZ - AI for SEO* support Multisite installations? =
 Yes. *SOOZ - AI for SEO* supports WordPress Multisite installations. Purchase a subscription on your primary website and use the same license owner and license key across your sub-sites.
@@ -226,6 +226,14 @@ It depends on how the generated data is stored and used. If *SOOZ - AI for SEO* 
 We welcome feature requests, editor integration ideas, page builder compatibility requests, and SEO workflow feedback. Please email [support@sooz.ai](mailto:support@sooz.ai) with your suggestions.
 
 == Changelog ==
+
+= 2.6.4 =
+* Reduced background work on sites with large category, tag, and product attribute lists by processing changed terms between weekly checks.
+* Preserved saved SEO metadata when a WooCommerce product attribute is renamed more than once.
+* Corrected the media waiting list and its count to include only formats enabled for SEO Autopilot.
+* Added individual saved SEO fields to WPML translation jobs and made SEO prefixes and suffixes available in String Translation.
+* Added a way to clear the missing-fields filter on taxonomy lists while keeping the current search and availability filters.
+* Bug Fixes & Maintenance: Fixed 2 minor bugs.
 
 = 2.6.3 =
 * Fixed updates on sites using MyISAM without requiring a database conversion, while preserving existing SEO data and queues.

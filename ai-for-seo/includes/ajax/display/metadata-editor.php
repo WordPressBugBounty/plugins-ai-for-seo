@@ -140,9 +140,13 @@ foreach ( $ai4seo_live_yoast_metadata_identifiers as $ai4seo_live_yoast_metadata
 	);
 }
 
-// Prepare variables for prefixes and suffixes.
-$ai4seo_metadata_prefixes = ai4seo_get_setting( AI4SEO_SETTING_METADATA_PREFIXES );
-$ai4seo_metadata_suffixes = ai4seo_get_setting( AI4SEO_SETTING_METADATA_SUFFIXES );
+// Use one localized snapshot for both the field controls and the preview.
+$ai4seo_metadata_affixes = ai4seo_get_localized_metadata_affixes(
+	$ai4seo_post_id,
+	is_array( $ai4seo_taxonomy_context ) ? $ai4seo_taxonomy_context['source'] : null
+);
+
+list( $ai4seo_metadata_prefixes, $ai4seo_metadata_suffixes ) = $ai4seo_metadata_affixes;
 
 // Prepare variables for active meta tags.
 $ai4seo_active_meta_tags = ai4seo_get_active_meta_tags();
@@ -186,7 +190,8 @@ $ai4seo_editor_default_view_mode    = ai4seo_get_editor_default_view_mode();
 $ai4seo_metadata_preview_context    = ai4seo_get_metadata_editor_preview_context(
 	$ai4seo_post_id,
 	$ai4seo_this_metadata_values,
-	$ai4seo_active_meta_tags
+	$ai4seo_active_meta_tags,
+	$ai4seo_metadata_affixes
 );
 $ai4seo_metadata_evaluation_details = array();
 

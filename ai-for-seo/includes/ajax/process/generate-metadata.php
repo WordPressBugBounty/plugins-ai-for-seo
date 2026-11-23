@@ -214,10 +214,9 @@ if ( $ai4seo_post_permalink ) {
 
 
 // collect and build field instructions.
-$ai4seo_field_instructions       = array();
-$ai4seo_metadata_prefixes        = ai4seo_get_setting( AI4SEO_SETTING_METADATA_PREFIXES );
-$ai4seo_metadata_suffixes        = ai4seo_get_setting( AI4SEO_SETTING_METADATA_SUFFIXES );
-$ai4seo_placeholder_replacements = ai4seo_get_metadata_output_placeholder_replacements( $ai4seo_post_id );
+$ai4seo_field_instructions                                   = array();
+list( $ai4seo_metadata_prefixes, $ai4seo_metadata_suffixes ) = ai4seo_get_localized_metadata_affixes( $ai4seo_post_id );
+$ai4seo_placeholder_replacements                             = ai4seo_get_metadata_output_placeholder_replacements( $ai4seo_post_id );
 
 // Resolve the title placeholder after common placeholders so RobHub receives final affixes for length budgeting.
 $ai4seo_post_title_for_placeholders = sanitize_text_field( $ai4seo_prepared_content['content_analysis']['post_title'] ?? get_the_title( $ai4seo_post_id ) );

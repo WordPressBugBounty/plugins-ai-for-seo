@@ -368,6 +368,27 @@ function ai4seo_filter_latest_activity_entries_for_current_user( array $latest_a
 
 
 /**
+ * Build a membership lookup for an activity action or status filter.
+ *
+ * @param array $values Requested filter values.
+ * @return array Sanitized non-empty values mapped to true.
+ */
+function ai4seo_build_latest_activity_filter_lookup( array $values ): array {
+	$lookup = array();
+
+	foreach ( $values as $value ) {
+		$value = sanitize_text_field( (string) $value );
+
+		if ( '' !== $value ) {
+			$lookup[ $value ] = true;
+		}
+	}
+
+	return $lookup;
+}
+
+
+/**
  * Returns latest activity entries keyed by post ID.
  *
  * @param array $actions Optional activity actions to include.
@@ -381,25 +402,8 @@ function ai4seo_get_latest_activity_entries_by_post_id( array $actions = array()
 		return array();
 	}
 
-	$allowed_actions = array();
-
-	foreach ( $actions as $this_action ) {
-		$this_action = sanitize_text_field( (string) $this_action );
-
-		if ( '' !== $this_action ) {
-			$allowed_actions[ $this_action ] = true;
-		}
-	}
-
-	$allowed_statuses = array();
-
-	foreach ( $statuses as $this_status ) {
-		$this_status = sanitize_text_field( (string) $this_status );
-
-		if ( '' !== $this_status ) {
-			$allowed_statuses[ $this_status ] = true;
-		}
-	}
+	$allowed_actions  = ai4seo_build_latest_activity_filter_lookup( $actions );
+	$allowed_statuses = ai4seo_build_latest_activity_filter_lookup( $statuses );
 
 	$latest_activity_entries_by_post_id = array();
 
@@ -492,6 +496,17 @@ function ai4seo_get_recent_activity_details_subtext_tag( string $details_onclick
 
 
 /**
+ * Check whether an activity action supports Autopilot error acknowledgement.
+ *
+ * @param mixed $action Action from a request or a stored activity entry.
+ * @return bool Whether the action supports Autopilot warnings.
+ */
+function ai4seo_is_autopilot_warning_action( $action ): bool {
+	return in_array( $action, array( 'metadata-bulk-generated', 'attachment-attributes-bulk-generated' ), true );
+}
+
+
+/**
  * Identify one Autopilot failure without including its mutable acknowledgement.
  *
  * @param array $entry Activity entry, including legacy entries without an event ID.
@@ -499,7 +514,7 @@ function ai4seo_get_recent_activity_details_subtext_tag( string $details_onclick
  */
 function ai4seo_get_activity_error_token( array $entry ): string {
 	if ( 'error' !== ( $entry['status'] ?? '' ) || empty( $entry['post_id'] )
-		|| ! in_array( $entry['action'] ?? '', array( 'metadata-bulk-generated', 'attachment-attributes-bulk-generated' ), true ) ) {
+		|| ! ai4seo_is_autopilot_warning_action( $entry['action'] ?? '' ) ) {
 		return '';
 	}
 
@@ -533,7 +548,7 @@ function ai4seo_get_recent_activity_error_token( int $post_id, string $action ):
  */
 function ai4seo_resolve_recent_activity_error( int $post_id, string $action, string $token ): bool {
 	if ( $post_id <= 0 || ! preg_match( '/^[a-f0-9]{64}$/D', $token )
-		|| ! in_array( $action, array( 'metadata-bulk-generated', 'attachment-attributes-bulk-generated' ), true ) ) {
+		|| ! ai4seo_is_autopilot_warning_action( $action ) ) {
 		return false;
 	}
 

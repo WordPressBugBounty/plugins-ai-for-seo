@@ -73,41 +73,18 @@ function ai4seo_un_schedule_cron_jobs() {
 }
 
 
-/**
- * Schedule local inventory independently of account-dependent cron initialization.
- *
- * @return void
- */
-function ai4seo_schedule_taxonomy_proxy_sync(): void {
-	if ( ! AI4SEO_CRON_JOBS_ENABLED || ai4seo_does_user_need_to_accept_tos_toc_and_pp() ) {
-		return;
-	}
-	if ( ! has_filter( 'cron_schedules', 'ai4seo_add_cron_job_intervals' ) ) {
-		// phpcs:ignore WordPress.WP.CronInterval.CronSchedulesInterval -- Local inventory reuses the established five-minute interval.
-		add_filter( 'cron_schedules', 'ai4seo_add_cron_job_intervals' );
-	}
-	if ( ! wp_next_scheduled( AI4SEO_TAXONOMY_PROXY_SYNC_CRON_HOOK )
-		&& ! wp_schedule_event( time() + 10, 'five_minutes', AI4SEO_TAXONOMY_PROXY_SYNC_CRON_HOOK ) ) {
-		ai4seo_debug_message( 852107601, 'Unable to schedule taxonomy inventory.', true );
-	}
-}
-
-
-/**
- * Remove both local hooks on deactivation, including non-admin CLI deactivation.
- *
- * @return void
- */
+/** Remove taxonomy wake-ups, including those retained from release 2.6.3. */
 function ai4seo_unschedule_taxonomy_proxy_sync(): void {
-	wp_clear_scheduled_hook( AI4SEO_TAXONOMY_PROXY_SYNC_CRON_HOOK );
-	wp_clear_scheduled_hook( AI4SEO_TAXONOMY_PROXY_CONTINUATION_CRON_HOOK );
+	foreach ( array( AI4SEO_TAXONOMY_PROXY_SYNC_CRON_HOOK, AI4SEO_TAXONOMY_PROXY_CONTINUATION_CRON_HOOK, 'ai4seo_taxonomy_proxy_sync', 'ai4seo_taxonomy_proxy_sync_continue' ) as $hook ) {
+		wp_clear_scheduled_hook( $hook );
+	}
 }
 
 
 /**
- * Process one bounded, replayable section of the site-local taxonomy inventory.
+ * Dispatch a single bounded packet under the inventory lock. Duplicate or early callbacks only check scheduling state.
  *
- * @return bool Whether this invocation completed a full inventory cycle.
+ * @return bool Whether the dispatched work finished successfully.
  */
 function ai4seo_taxonomy_proxy_sync_cron_job(): bool {
 	if ( ! AI4SEO_CRON_JOBS_ENABLED || ai4seo_does_user_need_to_accept_tos_toc_and_pp() ) {
@@ -115,212 +92,306 @@ function ai4seo_taxonomy_proxy_sync_cron_job(): bool {
 	}
 	$lock = ai4seo_get_taxonomy_proxy_sync_lock_name();
 	if ( ai4seo_is_database_advisory_lock_owned_by_current_connection( $lock ) || ! ai4seo_acquire_database_advisory_lock( $lock ) ) {
+		if ( ! ai4seo_schedule_taxonomy_change_wake( time() + AI4SEO_TAXONOMY_BATCH_INTERVAL ) ) {
+			ai4seo_debug_message( 852107606, 'Unable to reschedule taxonomy work after lock contention.', true );
+		}
 		return false;
 	}
-	$started = microtime( true );
 	try {
+		$started  = microtime( true );
 		$snapshot = ai4seo_get_raw_option_snapshot( AI4SEO_TAXONOMY_PROXY_SYNC_OPTION_NAME );
-		if ( null === $snapshot || ( $snapshot['exists'] && ! ai4seo_is_valid_taxonomy_proxy_sync_progress( $snapshot['value'] ) ) ) {
+		$cadence  = ai4seo_get_taxonomy_cadence();
+		if ( null === $snapshot || ! $cadence || ( $snapshot['exists'] && ! ai4seo_is_valid_taxonomy_proxy_sync_progress( $snapshot['value'] ) ) ) {
 			ai4seo_debug_message( 852107602, 'Unreadable or unsupported taxonomy inventory checkpoint.', true );
 			return false;
 		}
-		$progress = $snapshot['exists'] ? $snapshot['value'] : array( 'phase' => 'completed' );
-		if ( 'completed' === $progress['phase'] ) {
-			$upper = ai4seo_get_taxonomy_proxy_sync_upper_bound( 'source' );
-			if ( is_wp_error( $upper ) ) {
-				ai4seo_debug_message( 852107603, $upper->get_error_code(), true );
-				return false;
-			}
-			$progress = array(
-				'version'        => 1,
-				'phase'          => 'source',
-				'cursor'         => 0,
-				'issue_cursor'   => $progress['issue_cursor'] ?? 0,
-				'source_upper'   => $upper,
-				'proxy_upper'    => 0,
-				'last_run'       => 0,
-				'last_status'    => 'pending',
-				'last_error'     => '',
-				'pending_delete' => null,
-			);
+		$progress = $snapshot['exists'] ? $snapshot['value'] : array();
+		$full_due = ai4seo_taxonomy_audit_due( $progress, $cadence ) <= time();
+		if ( $cadence['next'] > time() ) {
+			return true;
 		}
-		$processed = 0;
-		$error     = ai4seo_recheck_term_analysis_issues( $progress ) ? null : new WP_Error( 'taxonomy_issue_read_failed' );
-		if ( null === $error && ! empty( $progress['pending_delete'] ) ) {
-			$pending = $progress['pending_delete'];
-			$issues  = ai4seo_read_analysis_issue_snapshots( array( $pending['post_id'] ) );
-			++$processed;
-			if ( null === $issues ) {
-				$error = new WP_Error( 'taxonomy_issue_read_failed' );
-			} else {
-				$observed = $issues[ $pending['post_id'] ];
-				$result   = ai4seo_delete_taxonomy_proxy( $pending['post_id'], $progress, $snapshot );
-				if ( is_wp_error( $result ) ) {
-					$error = $result;
-				} elseif ( ( $observed['exists'] && ! ai4seo_enqueue_analysis_reconciliation( array( $pending['post_id'] ), true ) )
-					|| ! ai4seo_resolve_analysis_issue( $observed, 'taxonomy_sync' ) ) {
-					// The post may already be gone; keep its journal until diagnostic cleanup also commits.
-					$progress['pending_delete'] = $pending;
-					$error                      = new WP_Error( 'taxonomy_issue_write_failed' );
-				}
-			}
-		}
-		while ( null === $error && $processed < AI4SEO_TAXONOMY_PROXY_SYNC_BATCH_SIZE && microtime( true ) - $started < AI4SEO_TAXONOMY_PROXY_SYNC_TIME_LIMIT ) {
-			if ( ! ai4seo_is_database_advisory_lock_owned_by_current_connection( $lock ) ) {
-				return false;
-			}
-			$rows = ai4seo_read_taxonomy_proxy_sync_batch( $progress, min( 25, AI4SEO_TAXONOMY_PROXY_SYNC_BATCH_SIZE - $processed ) );
-			if ( is_wp_error( $rows ) ) {
-				$error = $rows;
-				break;
-			}
-			if ( ! $rows ) {
-				if ( 'proxies' === $progress['phase'] ) {
-					$progress['phase'] = 'completed';
-					break;
-				}
-				$upper = ai4seo_get_taxonomy_proxy_sync_upper_bound( 'proxies' );
-				if ( is_wp_error( $upper ) ) {
-					$error = $upper;
-					break;
-				}
-				$progress['phase']       = 'proxies';
-				$progress['cursor']      = 0;
-				$progress['proxy_upper'] = $upper;
-				continue;
-			}
-			foreach ( $rows as $row ) {
-				if ( microtime( true ) - $started >= AI4SEO_TAXONOMY_PROXY_SYNC_TIME_LIMIT ) {
-					break 2;
-				}
-				if ( ! ai4seo_is_database_advisory_lock_owned_by_current_connection( $lock ) ) {
-					return false;
-				}
-				++$processed;
-				$source_issue_snapshot = null;
-				$entity                = 'source' === $progress['phase'] ? 'term_taxonomy' : 'post';
-				$issue_id              = (int) $row['id'];
-				if ( 'source' === $progress['phase'] ) {
-					$source_issues = ai4seo_read_analysis_issue_snapshots( array( $issue_id ), 'term_taxonomy' );
-					if ( null === $source_issues ) {
-						$error = new WP_Error( 'taxonomy_issue_read_failed' );
-						break 2;
-					}
-					$source_issue_snapshot = $source_issues[ $issue_id ];
-					$proxy                 = ai4seo_read_taxonomy_proxy( $issue_id );
-					if ( is_array( $proxy ) ) {
-						$entity   = 'post';
-						$issue_id = (int) $proxy['ID'];
-					} elseif ( is_wp_error( $proxy ) && 'isolated' !== ai4seo_classify_analysis_failure( $proxy, $issue_id ) ) {
-						$error = $proxy;
-						break 2;
-					}
-				}
-				$issue_snapshot = ai4seo_read_analysis_issue_snapshots( array( $issue_id ), $entity );
-				if ( null === $issue_snapshot ) {
-					$error = new WP_Error( 'taxonomy_issue_read_failed' );
-					break 2;
-				}
-				$observed = $issue_snapshot[ $issue_id ];
-				$retry_at = 0;
-				foreach ( $observed['value']['reasons'] ?? array() as $reason ) {
-					if ( 'taxonomy_sync' === $reason['stage'] ) {
-						$retry_at = max( $retry_at, $reason['next_retry'] );
-					}
-				}
-				if ( $retry_at > time() ) {
-					if ( 'post' === $entity ) {
-						$pending = ai4seo_uses_post_state_tables() ? ai4seo_read_post_state_work( 1, array( $issue_id ) ) : ai4seo_read_analysis_reconciliation_snapshot();
-						$work    = ai4seo_uses_post_state_tables() ? $pending : ( $pending['value'] ?? array() );
-						if ( null === $pending || ( ! isset( $work[ $issue_id ] ) && ! ai4seo_enqueue_analysis_reconciliation( array( $issue_id ), true ) ) ) {
-							$error = new WP_Error( 'taxonomy_issue_repair_not_queued' );
-							break 2;
-						}
-					}
-					$progress['cursor'] = (int) $row['id'];
-					continue;
-				}
-				if ( 'source' === $progress['phase'] ) {
-					$result = ai4seo_get_taxonomy_proxy_source_state( (int) $row['id'] );
-					if ( ! is_wp_error( $result ) && 'available' === $result['state'] ) {
-						$result = ai4seo_upsert_taxonomy_proxy( $result );
-					}
-				} else {
-					$result = ai4seo_reconcile_taxonomy_proxy( (int) $row['id'], $progress, $snapshot );
-				}
-				if ( is_wp_error( $result ) ) {
-					$confirmed_post_id = (int) ( $result->get_error_data()['post_id'] ?? 0 );
-					if ( $confirmed_post_id > 0 ) {
-						$entity   = 'post';
-						$issue_id = $confirmed_post_id;
-					}
-					if ( 'isolated' !== ai4seo_classify_analysis_failure( $result, (int) $row['id'] )
-						|| ! ai4seo_record_analysis_issue(
-							$entity,
-							$issue_id,
-							'taxonomy_sync',
-							array(
-								array(
-									'reason' => $result->get_error_code(),
-									'field'  => 'taxonomy',
-								),
-							),
-							'post' === $entity ? $issue_id : 0
-						) ) {
-						$error = $result;
-						break 2;
-					}
-					if ( 'post' === $entity && ! ai4seo_enqueue_analysis_reconciliation( array( $issue_id ), true ) ) {
-						$error = new WP_Error( 'taxonomy_issue_repair_not_queued' );
-						break 2;
-					}
-					if ( 'post' === $entity && null !== $source_issue_snapshot && ! ai4seo_resolve_analysis_issue( $source_issue_snapshot, 'taxonomy_sync' ) ) {
-						$error = new WP_Error( 'taxonomy_issue_write_failed' );
-						break 2;
-					}
-				} elseif ( ( ( $observed['exists'] || ! empty( $source_issue_snapshot['exists'] ) )
-						&& ( is_int( $result ) || 'post' === $entity )
-						&& ! ai4seo_enqueue_analysis_reconciliation( array( is_int( $result ) ? $result : $issue_id ), true ) )
-					|| ! ai4seo_resolve_analysis_issue( $observed, 'taxonomy_sync' )
-					|| ( null !== $source_issue_snapshot && ! ai4seo_resolve_analysis_issue( $source_issue_snapshot, 'taxonomy_sync' ) ) ) {
-					$error = new WP_Error( 'taxonomy_issue_write_failed' );
-					break 2;
-				}
-				// Only confirmed records advance; a killed process can safely replay this section.
-				$progress['cursor'] = (int) $row['id'];
-			}
-		}
-		if ( ! ai4seo_is_database_advisory_lock_owned_by_current_connection( $lock ) ) {
+		$changes = ai4seo_taxonomy_work_names( true, 1 );
+		if ( null === $changes ) {
 			return false;
 		}
-		$completed               = null === $error && 'completed' === $progress['phase'];
-		$progress['last_run']    = time();
-		$progress['last_status'] = $error ? 'error' : ( $completed ? 'completed' : 'paused' );
-		$progress['last_error']  = $error ? $error->get_error_code() : '';
-		if ( $error ) {
-			ai4seo_debug_message( 852107604, $error->get_error_code(), true );
+		$has_changes = $changes || ! empty( $progress['post_issues_pending'] );
+		if ( ! $full_due && ! $has_changes && empty( $progress['pending_delete'] ) ) {
+			return true;
 		}
-		if ( is_wp_error( ai4seo_save_taxonomy_proxy_sync_progress( $progress, $snapshot ) ) ) {
-			ai4seo_debug_message( 852107605, 'Taxonomy inventory checkpoint was not saved; the section will be replayed.', true );
+		$audit = $full_due && ( ! $progress || ! $has_changes || 'audit' !== $cadence['last'] );
+		if ( $full_due && ! empty( $progress['pending_delete'] ) ) {
+			$audit = 'completed' !== $progress['phase'];
+		}
+		$cadence['last'] = $audit ? 'audit' : 'changes';
+		$cadence['next'] = time() + AI4SEO_TAXONOMY_BATCH_INTERVAL;
+		if ( ! update_option( AI4SEO_TAXONOMY_CADENCE_OPTION, $cadence, false ) ) {
 			return false;
 		}
-		if ( ! ai4seo_is_database_advisory_lock_owned_by_current_connection( $lock ) ) {
-			return false;
+		if ( $audit ) {
+			return ai4seo_run_taxonomy_inventory_batch( $snapshot, $lock, $started );
 		}
-		if ( $completed ) {
-			wp_clear_scheduled_hook( AI4SEO_TAXONOMY_PROXY_CONTINUATION_CRON_HOOK );
-		} elseif ( ! wp_next_scheduled( AI4SEO_TAXONOMY_PROXY_CONTINUATION_CRON_HOOK )
-			&& ! wp_schedule_single_event( time() + MINUTE_IN_SECONDS, AI4SEO_TAXONOMY_PROXY_CONTINUATION_CRON_HOOK ) ) {
-			ai4seo_debug_message( 852107606, 'Unable to schedule taxonomy inventory continuation; the recurring event remains available.', true );
-		}
-		return $completed;
+		return ai4seo_run_taxonomy_changes( $progress, $snapshot, $started, (bool) $changes );
 	} catch ( Throwable $throwable ) {
-		// No cursor is committed on an unexpected callback failure; retain partial posts for repair.
 		ai4seo_debug_message( 852107607, 'Taxonomy inventory interrupted: ' . get_class( $throwable ), true );
 		return false;
 	} finally {
 		ai4seo_release_database_advisory_lock( $lock );
+		ai4seo_schedule_taxonomy_proxy_sync( true );
 	}
+}
+
+/**
+ * Continue the existing two-phase audit under the worker's site lock and time budget.
+ *
+ * @param array  $snapshot Exact persisted checkpoint bytes.
+ * @param string $lock Owned site-local inventory lock.
+ * @param float  $started Start time of the shared processing budget.
+ */
+function ai4seo_run_taxonomy_inventory_batch( array $snapshot, string $lock, float $started ): bool {
+	$progress = $snapshot['exists'] ? $snapshot['value'] : array( 'phase' => 'completed' );
+	if ( 'completed' === $progress['phase'] ) {
+		$upper = ai4seo_get_taxonomy_proxy_sync_upper_bound( 'source' );
+		if ( is_wp_error( $upper ) ) {
+			ai4seo_debug_message( 852107603, $upper->get_error_code(), true );
+			return false;
+		}
+		$diagnostics = array_intersect_key( $progress, array_flip( array( 'term_issue_after', 'post_issue_after', 'post_issue_resume', 'post_issues_pending', 'post_issues_yield' ) ) );
+		$progress    = $diagnostics + array(
+			'version'           => 1,
+			'phase'             => 'source',
+			'cursor'            => 0,
+			'issue_cursor'      => $progress['issue_cursor'] ?? 0,
+			'post_issue_cursor' => $progress['post_issue_cursor'] ?? 0,
+			'source_upper'      => $upper,
+			'proxy_upper'       => 0,
+			'last_run'          => 0,
+			'last_status'       => 'pending',
+			'last_error'        => '',
+			'pending_delete'    => null,
+		);
+	}
+	$processed = 0;
+	$error     = null;
+	$deadline  = $started + AI4SEO_TAXONOMY_PROXY_SYNC_TIME_LIMIT;
+	if ( ! empty( $progress['term_issues_yield'] ) ) {
+		unset( $progress['term_issues_yield'] );
+	} elseif ( ! ai4seo_recheck_term_analysis_issues( $progress, $processed, $deadline ) ) {
+		$error = new WP_Error( 'taxonomy_issue_read_failed' );
+	} elseif ( microtime( true ) >= $deadline ) {
+		// Even an empty diagnostic index can consume a packet. Reserve the next one for inventory.
+		$progress['term_issues_yield'] = true;
+	}
+	if ( null === $error && ! empty( $progress['pending_delete'] ) && microtime( true ) - $started < AI4SEO_TAXONOMY_PROXY_SYNC_TIME_LIMIT ) {
+		++$processed;
+		$error = ai4seo_recover_taxonomy_deletion( $progress, $snapshot );
+	}
+	while ( null === $error && $processed < AI4SEO_TAXONOMY_PROXY_SYNC_BATCH_SIZE && microtime( true ) - $started < AI4SEO_TAXONOMY_PROXY_SYNC_TIME_LIMIT ) {
+		if ( ! ai4seo_is_database_advisory_lock_owned_by_current_connection( $lock ) ) {
+			return false;
+		}
+		$resumed_proxy = isset( $progress['inventory_resume_id'] ) && 'proxies' === $progress['phase'];
+		if ( isset( $progress['inventory_resume_id'] ) ) {
+			$rows = array( array( 'id' => $progress['inventory_resume_id'] ) );
+			unset( $progress['inventory_resume_id'] );
+		} else {
+			$rows = ai4seo_read_taxonomy_proxy_sync_batch( $progress, min( 25, AI4SEO_TAXONOMY_PROXY_SYNC_BATCH_SIZE - $processed ) );
+		}
+		if ( is_wp_error( $rows ) ) {
+			$error = $rows;
+			break;
+		}
+		if ( ! $rows ) {
+			if ( 'proxies' === $progress['phase'] ) {
+				$progress['phase'] = 'completed';
+				break;
+			}
+			$upper = ai4seo_get_taxonomy_proxy_sync_upper_bound( 'proxies' );
+			if ( is_wp_error( $upper ) ) {
+				$error = $upper;
+				break;
+			}
+			$progress['phase']       = 'proxies';
+			$progress['cursor']      = 0;
+			$progress['proxy_upper'] = $upper;
+			continue;
+		}
+		foreach ( $rows as $row ) {
+			if ( microtime( true ) - $started >= AI4SEO_TAXONOMY_PROXY_SYNC_TIME_LIMIT ) {
+				// The keyset read can consume the packet. Reconcile this key before reading that page again.
+				$progress['inventory_resume_id'] = (int) $row['id'];
+				break 2;
+			}
+			if ( ! ai4seo_is_database_advisory_lock_owned_by_current_connection( $lock ) ) {
+				return false;
+			}
+			++$processed;
+			$source_issue_snapshot = null;
+			$entity                = 'source' === $progress['phase'] ? 'term_taxonomy' : 'post';
+			$issue_id              = (int) $row['id'];
+			if ( $resumed_proxy ) {
+				// Recheck the saved key before reading or clearing any diagnostics for this post.
+				$member = ai4seo_read_taxonomy_inventory_member( $issue_id );
+				if ( is_wp_error( $member ) ) {
+					$progress['inventory_resume_id'] = $issue_id;
+					$error                           = $member;
+					break 2;
+				}
+				if ( ! $member ) {
+					$progress['cursor'] = $issue_id;
+					continue;
+				}
+			}
+			if ( 'source' === $progress['phase'] ) {
+				$source_issue_snapshot = ai4seo_get_raw_option_snapshot( ai4seo_analysis_issue_option_name( $entity, $issue_id ) );
+				if ( null === $source_issue_snapshot ) {
+					$error = new WP_Error( 'taxonomy_issue_read_failed' );
+					break 2;
+				}
+				if ( ai4seo_is_malformed_taxonomy_diagnostic( $source_issue_snapshot ) ) {
+					if ( ! ai4seo_queue_taxonomy_change( 'term', '', $issue_id ) ) {
+						$error = new WP_Error( 'taxonomy_issue_repair_not_queued' );
+						break 2;
+					}
+					$progress['cursor'] = $issue_id;
+					continue;
+				}
+				$proxy = ai4seo_read_taxonomy_proxy( $issue_id );
+				if ( is_array( $proxy ) ) {
+					$entity   = 'post';
+					$issue_id = (int) $proxy['ID'];
+				} elseif ( is_wp_error( $proxy ) && 'isolated' !== ai4seo_classify_analysis_failure( $proxy, $issue_id ) ) {
+					$error = $proxy;
+					break 2;
+				}
+			}
+			$observed = $source_issue_snapshot;
+			if ( 'post' === $entity ) {
+				$name     = ai4seo_analysis_issue_option_name( $entity, $issue_id );
+				$observed = ai4seo_get_raw_option_snapshot( $name );
+				if ( null !== $observed && ai4seo_is_malformed_taxonomy_diagnostic( $observed ) ) {
+					if ( ! ai4seo_queue_taxonomy_change( 'proxy', '', $issue_id ) ) {
+						$error = new WP_Error( 'taxonomy_issue_repair_not_queued' );
+						break 2;
+					}
+					$progress['cursor'] = (int) $row['id'];
+					continue;
+				}
+			}
+			if ( null === $observed ) {
+				$error = new WP_Error( 'taxonomy_issue_read_failed' );
+				break 2;
+			}
+			$retry_at = 0;
+			foreach ( $observed['value']['reasons'] ?? array() as $reason ) {
+				if ( 'taxonomy_sync' === $reason['stage'] ) {
+					$retry_at = max( $retry_at, $reason['next_retry'] );
+				}
+			}
+			if ( $retry_at > time() ) {
+				if ( 'post' === $entity ) {
+					$pending = ai4seo_uses_post_state_tables() ? ai4seo_read_post_state_work( 1, array( $issue_id ) ) : ai4seo_read_analysis_reconciliation_snapshot();
+					$work    = ai4seo_uses_post_state_tables() ? $pending : ( $pending['value'] ?? array() );
+					if ( null === $pending || ( ! isset( $work[ $issue_id ] ) && ! ai4seo_enqueue_analysis_reconciliation( array( $issue_id ), true ) ) ) {
+						$error = new WP_Error( 'taxonomy_issue_repair_not_queued' );
+						break 2;
+					}
+				}
+				$progress['cursor'] = (int) $row['id'];
+				continue;
+			}
+			if ( 'source' === $progress['phase'] ) {
+				$result = ai4seo_get_taxonomy_proxy_source_state( (int) $row['id'] );
+				if ( ! is_wp_error( $result ) && 'available' === $result['state'] ) {
+					$result = ai4seo_upsert_taxonomy_proxy( $result );
+				}
+			} else {
+				$result = ai4seo_reconcile_taxonomy_proxy( (int) $row['id'], $progress, $snapshot );
+			}
+			if ( is_wp_error( $result ) ) {
+				if ( 'proxies' === $progress['phase'] && in_array( $result->get_error_code(), array( 'taxonomy_proxy_key_invalid', 'taxonomy_proxy_identity_changed' ), true ) ) {
+					// Use a confirmed type change directly. An ambiguous identity mismatch needs a fresh membership read.
+					$member = ! empty( $result->get_error_data()['left_inventory'] ) ? array() : ai4seo_read_taxonomy_inventory_member( $issue_id );
+					if ( is_wp_error( $member ) ) {
+						$error = $member;
+						break 2;
+					}
+					if ( ! $member ) {
+						$progress['cursor'] = $issue_id;
+						continue;
+					}
+				}
+				$confirmed_post_id = (int) ( $result->get_error_data()['post_id'] ?? 0 );
+				if ( $confirmed_post_id > 0 ) {
+					$entity   = 'post';
+					$issue_id = $confirmed_post_id;
+				}
+				if ( 'isolated' !== ai4seo_classify_analysis_failure( $result, (int) $row['id'] )
+					|| ! ai4seo_record_analysis_issue(
+						$entity,
+						$issue_id,
+						'taxonomy_sync',
+						array(
+							array(
+								'reason' => $result->get_error_code(),
+								'field'  => 'taxonomy',
+							),
+						),
+						'post' === $entity ? $issue_id : 0
+					) ) {
+					$error = $result;
+					break 2;
+				}
+				if ( 'post' === $entity && ! ai4seo_enqueue_analysis_reconciliation( array( $issue_id ), true ) ) {
+					$error = new WP_Error( 'taxonomy_issue_repair_not_queued' );
+					break 2;
+				}
+				if ( 'post' === $entity && null !== $source_issue_snapshot && ! ai4seo_resolve_analysis_issue( $source_issue_snapshot, 'taxonomy_sync' ) ) {
+					$error = new WP_Error( 'taxonomy_issue_write_failed' );
+					break 2;
+				}
+			} elseif ( ( ( $observed['exists'] || ! empty( $source_issue_snapshot['exists'] ) )
+					&& ( is_int( $result ) || 'post' === $entity )
+					&& ! ai4seo_enqueue_analysis_reconciliation( array( is_int( $result ) ? $result : $issue_id ), true ) )
+				|| ! ai4seo_resolve_analysis_issue( $observed, 'taxonomy_sync' )
+				|| ( null !== $source_issue_snapshot && ! ai4seo_resolve_analysis_issue( $source_issue_snapshot, 'taxonomy_sync' ) ) ) {
+				$error = new WP_Error( 'taxonomy_issue_write_failed' );
+				break 2;
+			}
+			// Only confirmed records advance; a killed process can safely replay this section.
+			$progress['cursor'] = (int) $row['id'];
+		}
+	}
+	if ( ! ai4seo_is_database_advisory_lock_owned_by_current_connection( $lock ) ) {
+		return false;
+	}
+	$completed = null === $error && 'completed' === $progress['phase'];
+	$remaining = AI4SEO_TAXONOMY_PROXY_SYNC_BATCH_SIZE - $processed;
+	if ( $completed && ! ai4seo_recheck_deleted_proxy_issues( $progress, $remaining, $started + AI4SEO_TAXONOMY_PROXY_SYNC_TIME_LIMIT ) ) {
+		$error                         = new WP_Error( 'taxonomy_post_issue_read_failed' );
+		$progress['post_issues_yield'] = true;
+	}
+	$progress['last_run']    = time();
+	$progress['last_status'] = $error ? 'error' : ( $completed ? 'completed' : 'paused' );
+	$progress['last_error']  = $error ? $error->get_error_code() : '';
+	if ( $completed ) {
+		$progress['last_full'] = time();
+	}
+	if ( $error ) {
+		$attempt              = min( 2, $progress['failures'] ?? 0 );
+		$progress['retry_at'] = time() + AI4SEO_TAXONOMY_RETRY_MINUTES[ $attempt ] * MINUTE_IN_SECONDS;
+		$progress['failures'] = min( 2, $attempt + 1 );
+		ai4seo_debug_message( 852107604, $error->get_error_code(), true );
+	} else {
+		unset( $progress['retry_at'], $progress['failures'] );
+	}
+	if ( is_wp_error( ai4seo_save_taxonomy_proxy_sync_progress( $progress, $snapshot ) ) ) {
+		ai4seo_debug_message( 852107605, 'Taxonomy inventory checkpoint was not saved; the section will be replayed.', true );
+		return false;
+	}
+	if ( ! ai4seo_is_database_advisory_lock_owned_by_current_connection( $lock ) ) {
+		return false;
+	}
+	return $completed && null === $error;
 }
 
 
@@ -674,19 +745,15 @@ function ai4seo_schedule_background_job_checked( string $job, int $delay = 1, st
 			$interval = wp_get_schedules()[ $recurrence ]['interval'] ?? 0;
 			// Regular initialization preserves an existing schedule; only explicit acceleration moves it.
 			if ( $event && ( ( '' !== $recurrence && $event->timestamp <= $now + $interval + 30 ) || $event->timestamp <= $target + 1 ) ) {
-				$result = array(
-					'status'    => 'already-scheduled',
-					'timestamp' => $event->timestamp,
-				);
+				$result['status']    = 'already-scheduled';
+				$result['timestamp'] = $event->timestamp;
 			} else {
 				$schedule  = $event && $event->schedule ? $event->schedule : $recurrence;
 				$scheduled = $schedule ? wp_schedule_event( $target, $schedule, $job, array(), true ) : wp_schedule_single_event( $target, $job, array(), true );
 				$verified  = wp_get_scheduled_event( $job, array(), $target );
 				if ( true === $scheduled && $verified && ai4seo_renew_background_job_lock( $lock ) ) {
-					$result = array(
-						'status'    => 'scheduled',
-						'timestamp' => $target,
-					);
+					$result['status']    = 'scheduled';
+					$result['timestamp'] = $target;
 					if ( $event && true !== wp_unschedule_event( $event->timestamp, $job, $event->args, true ) ) {
 						$result['status'] = 'scheduled-with-fallback';
 					}
@@ -4084,10 +4151,9 @@ function ai4seo_attempt_metadata_generation(
 	}
 
 	// collect and build field instructions.
-	$field_instructions       = array();
-	$metadata_prefixes        = ai4seo_get_setting( AI4SEO_SETTING_METADATA_PREFIXES );
-	$metadata_suffixes        = ai4seo_get_setting( AI4SEO_SETTING_METADATA_SUFFIXES );
-	$placeholder_replacements = ai4seo_get_metadata_output_placeholder_replacements( $post_id );
+	$field_instructions                            = array();
+	list( $metadata_prefixes, $metadata_suffixes ) = ai4seo_get_localized_metadata_affixes( $post_id );
+	$placeholder_replacements                      = ai4seo_get_metadata_output_placeholder_replacements( $post_id );
 
 	// Reuse the exact required post-row title so placeholder expansion cannot collapse a failed reread.
 	$post_title_for_placeholders = sanitize_text_field( $content_analysis['post_title'] ?? '' );

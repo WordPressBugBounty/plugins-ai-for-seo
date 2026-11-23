@@ -711,11 +711,12 @@ function ai4seo_is_plugin_page_active( string $plugin_page = '' ): bool {
 
 
 /**
- * Returns whether the current AJAX action may run dashboard background tasks.
+ * Checks whether the verified AJAX request matches one of the given dashboard actions.
  *
+ * @param string[] $allowed_actions Dashboard action names accepted by the caller.
  * @return bool
  */
-function ai4seo_is_dashboard_background_task_ajax_request(): bool {
+function ai4seo_is_verified_dashboard_ajax_action( array $allowed_actions ): bool {
 	if ( wp_doing_ajax() === false ) {
 		return false;
 	}
@@ -728,7 +729,7 @@ function ai4seo_is_dashboard_background_task_ajax_request(): bool {
 		$ajax_action = sanitize_key( wp_unslash( (string) $_REQUEST['action'] ) );
 	}
 
-	if ( ! in_array( $ajax_action, array( 'ai4seo_get_dashboard_html', 'ai4seo_refresh_dashboard_statistics' ), true ) ) {
+	if ( ! in_array( $ajax_action, $allowed_actions, true ) ) {
 		return false;
 	}
 
@@ -738,29 +739,22 @@ function ai4seo_is_dashboard_background_task_ajax_request(): bool {
 
 
 /**
+ * Returns whether the current AJAX action may run dashboard background tasks.
+ *
+ * @return bool
+ */
+function ai4seo_is_dashboard_background_task_ajax_request(): bool {
+	return ai4seo_is_verified_dashboard_ajax_action( array( 'ai4seo_get_dashboard_html', 'ai4seo_refresh_dashboard_statistics' ) );
+}
+
+
+/**
  * Returns whether the current AJAX action is the dashboard auto-refresh request.
  *
  * @return bool
  */
 function ai4seo_is_dashboard_refresh_ajax_request(): bool {
-	if ( wp_doing_ajax() === false ) {
-		return false;
-	}
-
-	$ajax_action = '';
-
-	// phpcs:ignore WordPress.Security.NonceVerification.Recommended -- Routing metadata only; this helper returns true only after the global AJAX nonce gate succeeds.
-	if ( isset( $_REQUEST['action'] ) && is_scalar( $_REQUEST['action'] ) ) {
-		// phpcs:ignore WordPress.Security.NonceVerification.Recommended -- Routing metadata only; this helper returns true only after the global AJAX nonce gate succeeds.
-		$ajax_action = sanitize_key( wp_unslash( (string) $_REQUEST['action'] ) );
-	}
-
-	if ( 'ai4seo_get_dashboard_html' !== $ajax_action ) {
-		return false;
-	}
-
-	// ai4seo_ajax_security_gate() sets this only after nonce and permission checks passed.
-	return ! empty( $GLOBALS['ai4seo_ajax_nonce'] );
+	return ai4seo_is_verified_dashboard_ajax_action( array( 'ai4seo_get_dashboard_html' ) );
 }
 
 

@@ -139,6 +139,15 @@ function ai4seo_process_save_anything_settings( array &$upcoming_save_anything_u
 	$saved_fields = array_keys( $setting_changes );
 	$warnings     = array();
 
+	if ( isset( $ai4seo_recent_setting_changes[ AI4SEO_SETTING_METADATA_PREFIXES ] ) || isset( $ai4seo_recent_setting_changes[ AI4SEO_SETTING_METADATA_SUFFIXES ] ) ) {
+		if ( ! ai4seo_unregister_cleared_wpml_metadata_affixes( array_diff_key( $ai4seo_recent_setting_changes, $state['issues'] ) ) ) {
+			$warnings[] = __( 'Your settings were saved. Check WPML String Translation for metadata prefixes or suffixes you cleared that could not be removed from its catalog.', 'ai-for-seo' );
+		}
+		if ( ! ai4seo_register_wpml_metadata_affixes() ) {
+			$warnings[] = __( 'Your settings were saved. WPML could not register all metadata prefixes and suffixes for translation. Reopen Settings to retry.', 'ai-for-seo' );
+		}
+	}
+
 	// Persist notification synchronization before later post-save work can fail independently.
 	if ( isset( $GLOBALS['ai4seo_notification_preference_save'] ) ) {
 		ai4seo_finish_notification_preference_save( $upcoming_save_anything_updates );

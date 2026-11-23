@@ -76,7 +76,12 @@ function ai4seo_post_state_list_predicates( array $args ): ?array {
 	foreach ( array( 'queued', 'processing', 'failed', 'auto_queue_disallowed' ) as $status ) {
 		$predicates['waiting_to_queue'] .= ' AND NOT ' . $predicates[ $status ];
 	}
-	$date = ai4seo_get_bulk_generation_date_filter_state( $args['new_or_existing_filter'] ?? 'both', $args['new_or_existing_filter_reference_timestamp'] ?? 0 );
+	$date               = ai4seo_get_bulk_generation_date_filter_state( $args['new_or_existing_filter'] ?? 'both', $args['new_or_existing_filter_reference_timestamp'] ?? 0 );
+	$waiting_mime_types = ai4seo_get_list_waiting_mime_types( $args );
+	if ( null !== $waiting_mime_types ) {
+		$values['waiting_mime_types']    = $waiting_mime_types;
+		$predicates['waiting_to_queue'] .= $waiting_mime_types ? ' AND p.post_mime_type IN ({{waiting_mime_types}})' : ' AND 1=0';
+	}
 	if ( empty( $args['is_bulk_generation_activated'] ) || empty( $args['should_auto_queue_bulk_generation_entries'] ) || empty( $args['has_enough_credits'] ) || ! $date['is_valid'] ) {
 		$predicates['waiting_to_queue'] = '1=0';
 	} elseif ( 'both' !== $date['filter'] ) {
@@ -101,6 +106,8 @@ function ai4seo_post_state_list_predicates( array $args ): ?array {
  * @return array Existing resolver result.
  */
 function ai4seo_resolve_indexed_content_type_list( array $args ): array {
+	$args['waiting_mime_types'] = ai4seo_get_list_waiting_mime_types( $args );
+
 	$cache_key = ai4seo_post_state_list_cache_key( $args );
 	$slot      = empty( $args['_counts_only'] ) ? 'page' : 'counts';
 	$cache     = ai4seo_is_environmental_variable_cache_available( AI4SEO_ENVIRONMENTAL_VARIABLE_POST_STATE_LIST_CACHE )
@@ -645,7 +652,7 @@ function ai4seo_iterate_post_state_list_packets( array $args, array $parts, arra
 			$values['after'] = $after;
 		}
 		$rows = ai4seo_post_state_query(
-			'SELECT ' . $cursor . 'p.ID,p.post_date_gmt,' . $row_bytes . ' AS row_bytes FROM ' . $from . ' WHERE ' . $where . ' ORDER BY ' . $order . ' LIMIT {{limit}}',
+			'SELECT ' . $cursor . 'p.ID,p.post_date_gmt,p.post_mime_type,' . $row_bytes . ' AS row_bytes FROM ' . $from . ' WHERE ' . $where . ' ORDER BY ' . $order . ' LIMIT {{limit}}',
 			$values,
 			true
 		);
@@ -780,7 +787,8 @@ function ai4seo_read_post_state_list_packet_statuses( array &$rows, array $parts
 		$row['n_all']              = (int) ! $hidden;
 		$row['n_unverified']       = 0;
 		$date_matches              = 'both' === $date['filter'] || ( 'new' === $date['filter'] ? $row['post_date_gmt'] > $date['post_date_gmt'] : $row['post_date_gmt'] <= $date['post_date_gmt'] );
-		$row['n_waiting_to_queue'] = (int) ( $waiting && $date_matches && ! $hidden && ! empty( $membership['missing'] ) && empty( $membership['queued'] ) && empty( $membership['processing'] ) && empty( $membership['failed'] ) && empty( $membership['auto_queue_disallowed'] ) );
+		$mime_matches              = ! isset( $parts['values']['waiting_mime_types'] ) || in_array( $row['post_mime_type'], $parts['values']['waiting_mime_types'], true );
+		$row['n_waiting_to_queue'] = (int) ( $waiting && $date_matches && $mime_matches && ! $hidden && ! empty( $membership['missing'] ) && empty( $membership['queued'] ) && empty( $membership['processing'] ) && empty( $membership['failed'] ) && empty( $membership['auto_queue_disallowed'] ) );
 	}
 	unset( $row );
 	return true;

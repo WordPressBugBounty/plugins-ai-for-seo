@@ -4426,10 +4426,6 @@ function ai4seo_get_comparable_generation_status_summary( array $generation_stat
 	$comparable_summary = array();
 
 	foreach ( ai4seo_normalize_generation_status_summary_storage( $generation_status_summary ) as $option_name => $post_type_entries ) {
-		if ( ! $post_type_entries ) {
-			continue;
-		}
-
 		foreach ( $post_type_entries as $post_type => $summary_entry ) {
 			$post_ids = $summary_entry['post_ids'];
 			sort( $post_ids, SORT_NUMERIC );
@@ -6149,7 +6145,7 @@ function ai4seo_resolve_analysis_issue( array $observed, string $stage, ?array $
  *
  * @param int  $page One-based page number.
  * @param bool $include_records False returns only the total for compact status consumers.
- * @return array|null Total, page and records; null on storage failure.
+ * @return array|null Total, page, readable records and any malformed option names; null on storage failure.
  */
 function ai4seo_read_analysis_issues( int $page = 1, bool $include_records = true ): ?array {
 	global $wpdb;
@@ -6172,18 +6168,21 @@ function ai4seo_read_analysis_issues( int $page = 1, bool $include_records = tru
 	if ( $wpdb->last_error || ! is_array( $rows ) ) {
 		return null;
 	}
-	$records = array();
+	$records   = array();
+	$malformed = array();
 	foreach ( $rows as $row ) {
 		$value = ai4seo_safe_maybe_unserialize( $row['option_value'] );
 		if ( ! ai4seo_is_valid_analysis_issue( $value, $row['option_name'] ) ) {
-			return null;
+			$malformed[] = $row['option_name'];
+			continue;
 		}
 		$records[] = $value;
 	}
 	return array(
-		'total'   => (int) $total,
-		'page'    => $page,
-		'records' => $records,
+		'total'     => (int) $total,
+		'page'      => $page,
+		'records'   => $records,
+		'malformed' => $malformed,
 	);
 }
 

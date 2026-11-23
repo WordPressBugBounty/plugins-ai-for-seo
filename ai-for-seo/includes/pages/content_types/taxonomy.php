@@ -54,10 +54,21 @@ foreach ( array(
 	echo '<li>' . ( 'active' !== $ai4seo_filter_value ? ' | ' : '' ) . '<a href="' . esc_url( $ai4seo_filter_url ) . '"'
 		. ( $ai4seo_taxonomy_availability === $ai4seo_filter_value ? ' class="current" aria-current="page"' : '' ) . '>' . esc_html( $ai4seo_filter_label ) . '</a></li>';
 }
+echo '</ul>';
 if ( $ai4seo_taxonomy_missing_only ) {
-	echo '<li> | <span>' . esc_html__( 'Missing fields', 'ai-for-seo' ) . '</span></li>';
+	$ai4seo_remove_missing_url = ai4seo_get_post_type_page_url(
+		AI4SEO_TAXONOMY_PROXY_POST_TYPE,
+		1,
+		array(
+			'ai4seo_taxonomy'              => $ai4seo_current_taxonomy,
+			'ai4seo_taxonomy_availability' => $ai4seo_taxonomy_availability,
+			'ai4seo_search'                => $ai4seo_taxonomy_search,
+		)
+	);
+	echo '<a class="ai4seo-bubble" href="' . esc_url( $ai4seo_remove_missing_url ) . '" aria-label="' . esc_attr__( 'Remove missing fields filter', 'ai-for-seo' ) . '">'
+		. esc_html__( 'Missing fields', 'ai-for-seo' ) . ' <span aria-hidden="true">&times;</span></a>';
 }
-echo '</ul></div><div class="ai4seo-content-list-controls__search">';
+echo '</div><div class="ai4seo-content-list-controls__search">';
 echo '<form method="get" action="' . esc_url( admin_url( 'admin.php' ) ) . '" class="ai4seo-content-list-search-form search-box">';
 foreach ( array(
 	'page'                         => AI4SEO_PLUGIN_IDENTIFIER,

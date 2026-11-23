@@ -1,4 +1,12 @@
 == Changelog ==
+= 2.6.4 =
+* Reduced background work on sites with large category, tag, and product attribute lists by processing changed terms between weekly checks.
+* Preserved saved SEO metadata when a WooCommerce product attribute is renamed more than once.
+* Corrected the media waiting list and its count to include only formats enabled for SEO Autopilot.
+* Added individual saved SEO fields to WPML translation jobs and made SEO prefixes and suffixes available in String Translation.
+* Added a way to clear the missing-fields filter on taxonomy lists while keeping the current search and availability filters.
+* Bug Fixes & Maintenance: Fixed 2 minor bugs.
+
 = 2.6.3 =
 * Fixed updates on sites using MyISAM without requiring a database conversion, while preserving existing SEO data and queues.
 * Made background SEO analysis easier to follow with clearer progress details and expandable information.

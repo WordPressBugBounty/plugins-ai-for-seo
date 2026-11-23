@@ -2427,6 +2427,13 @@ div.ai4seo-get-more-credits-section-big-title.ai4seo-payg-disabled-text {
 	display: none;
 }
 
+.ai4seo-form-item-input-wrapper:not(:has(input[name="ai4seo_overwrite_existing_metadata[]"]:checked)) .ai4seo-metadata-overwrite-warning,
+.ai4seo-form-item-input-wrapper:not(:has(input[name="ai4seo_overwrite_existing_attachment_attributes[]"]:checked)) .ai4seo-media-overwrite-warning,
+#ai4seo_focus_keyphrase_behavior_on_existing_metadata:not(:has(option[value="regenerate"]:checked)) ~ .ai4seo-keyphrase-overwrite-warning,
+.ai4seo-form-section:has(#ai4seo_overwrite_existing_metadata-meta-title:checked):has(#ai4seo_overwrite_existing_metadata-meta-description:checked) .ai4seo-keyphrase-overwrite-warning {
+	display: none;
+}
+
 /* type: module - form control: shared base uses the table border tone for clear, flat fields. */
 .ai4seo-form-item-input-wrapper input:not([type="checkbox"]):not([type="radio"]),
 .ai4seo-form-item-input-wrapper select,
@@ -3271,6 +3278,13 @@ input.ai4seo-select-all-checkbox[type="checkbox"]:indeterminate::before {
 }
 
 /* type: module — Content listings → Status filter links */
+.ai4seo-content-list-controls__views:has(> .ai4seo-bubble) {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: .5rem;
+}
+
 .ai4seo-content-list-status-filters {
 	float: none;
 	margin: 0;

@@ -1,12 +1,17 @@
 <wpml-config>
     <custom-fields>
-        <custom-field action="translate">_ai4seo_2_focus-keyphrase</custom-field>
-        <custom-field action="translate">_ai4seo_2_facebook-title</custom-field>
-        <custom-field action="translate">_ai4seo_2_facebook-description</custom-field>
-        <custom-field action="translate">_ai4seo_2_meta-title</custom-field>
-        <custom-field action="translate">_ai4seo_2_meta-description</custom-field>
-        <custom-field action="translate">_ai4seo_2_keywords</custom-field>
-        <custom-field action="translate">_ai4seo_2_twitter-title</custom-field>
-        <custom-field action="translate">_ai4seo_2_twitter-description</custom-field>
+        <custom-field action="translate" encoding="json">ai4seo_active_metadata</custom-field>
     </custom-fields>
+    <custom-fields-texts>
+        <key name="ai4seo_active_metadata">
+            <key name="focus-keyphrase"/>
+            <key name="meta-title"/>
+            <key name="meta-description"/>
+            <key name="keywords"/>
+            <key name="facebook-title"/>
+            <key name="facebook-description"/>
+            <key name="twitter-title"/>
+            <key name="twitter-description"/>
+        </key>
+    </custom-fields-texts>
 </wpml-config>

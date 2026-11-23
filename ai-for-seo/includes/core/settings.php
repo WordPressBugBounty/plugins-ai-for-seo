@@ -386,7 +386,7 @@ function ai4seo_validate_prefix_suffix_setting_values( string $setting_name, $se
 			return false;
 		}
 
-		if ( ai4seo_mb_strlen( $value ) > 48 ) {
+		if ( ai4seo_mb_strlen( $value ) > AI4SEO_AFFIX_MAX_LENGTH ) {
 			ai4seo_debug_message( 274714045, 'Prefix / suffix value is too long for setting "' . $setting_name . '".', true );
 			return false;
 		}

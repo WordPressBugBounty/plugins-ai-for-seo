@@ -92,26 +92,18 @@ function ai4seo_get_metadata_editor_preview_affixes( int $post_id, array $affixe
  * The live field values remain in their existing form controls; this context supplies only
  * fallbacks and presentation data that cannot be derived safely in the browser.
  *
- * @param int   $post_id         Post ID.
- * @param array $metadata_values Current editor metadata values.
- * @param array $active_fields   Active metadata identifiers.
+ * @param int        $post_id Post ID.
+ * @param array      $metadata_values Current editor metadata values.
+ * @param array      $active_fields Active metadata identifiers.
+ * @param array|null $affixes Localized prefix and suffix maps when already read by the editor.
  * @return array<string, mixed> Preview context.
  */
-function ai4seo_get_metadata_editor_preview_context( int $post_id, array $metadata_values, array $active_fields ): array {
+function ai4seo_get_metadata_editor_preview_context( int $post_id, array $metadata_values, array $active_fields, ?array $affixes = null ): array {
 	$preview_values       = array();
 	$fallback_preferences = array();
 	$quality_windows      = array();
-	$prefixes             = ai4seo_get_setting( AI4SEO_SETTING_METADATA_PREFIXES );
-	$suffixes             = ai4seo_get_setting( AI4SEO_SETTING_METADATA_SUFFIXES );
 
-	// Invalid stored affix shapes cannot contribute safely to the effective preview value.
-	if ( ! is_array( $prefixes ) ) {
-		$prefixes = array();
-	}
-
-	if ( ! is_array( $suffixes ) ) {
-		$suffixes = array();
-	}
+	list( $prefixes, $suffixes ) = $affixes ?? ai4seo_get_localized_metadata_affixes( $post_id );
 
 	$prefixes = ai4seo_get_metadata_editor_preview_affixes( $post_id, $prefixes );
 	$suffixes = ai4seo_get_metadata_editor_preview_affixes( $post_id, $suffixes );
@@ -6526,6 +6518,7 @@ function ai4seo_update_one_third_party_seo_plugin_metadata(
  * @param bool       $overwrite_existing_data Whether existing data should be overwritten.
  * @param bool|null  $sync_may_have_committed Receives whether any configured provider write was attempted or interrupted.
  * @param array|null $diagnostics Receives safe diagnostic identities for individual provider failures.
+ * @param array      $excluded_providers Providers that received their own value for this field.
  * @return array{skip_own_metadata: bool, sync_attempted: bool, sync_succeeded: bool, sync_reached_requested_state: bool, failed_plugin_identifiers: array}
  */
 function ai4seo_update_third_party_seo_plugins_metadata(
@@ -6534,7 +6527,8 @@ function ai4seo_update_third_party_seo_plugins_metadata(
 	string $metadata_value,
 	bool $overwrite_existing_data,
 	?bool &$sync_may_have_committed = null,
-	?array &$diagnostics = null
+	?array &$diagnostics = null,
+	array $excluded_providers = array()
 ): array {
 	$sync_may_have_committed = false;
 	$diagnostics             = array();
@@ -6587,7 +6581,8 @@ function ai4seo_update_third_party_seo_plugins_metadata(
 
 	foreach ( $active_supported_third_party_seo_plugins as $this_third_party_seo_plugin_identifier => $this_third_party_seo_plugin_details ) {
 		// Ignore active plugins that were not selected for outbound synchronization.
-		if ( ! in_array( $this_third_party_seo_plugin_identifier, $plugin_identifiers_to_sync, true ) ) {
+		if ( ! in_array( $this_third_party_seo_plugin_identifier, $plugin_identifiers_to_sync, true )
+			|| in_array( $this_third_party_seo_plugin_identifier, $excluded_providers, true ) ) {
 			continue;
 		}
 

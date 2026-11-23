@@ -31,10 +31,20 @@ ai4seo_add_supported_taxonomy_terms_cache_invalidation_hooks();
 
 // Local taxonomy inventory must also work in cron, REST and logged-out requests without an API account.
 add_action( 'init', 'ai4seo_register_taxonomy_proxy_post_type', 9 );
+add_action( 'created_term', 'ai4seo_capture_taxonomy_term', 10, 3 );
+add_action( 'edited_term', 'ai4seo_capture_taxonomy_term', 10, 3 );
+add_action( 'delete_term', 'ai4seo_capture_deleted_taxonomy_term', 10, 3 );
+add_action( 'edited_term_taxonomies', 'ai4seo_capture_reparented_taxonomy_terms' );
+add_action( 'clean_term_cache', 'ai4seo_capture_taxonomy_counts', 10, 3 );
+add_action( 'woocommerce_attribute_added', 'ai4seo_capture_attribute_archive', 10, 2 );
+add_action( 'woocommerce_attribute_updated', 'ai4seo_capture_attribute_archive', 10, 3 );
+add_action( 'woocommerce_attribute_deleted', 'ai4seo_capture_removed_attribute_archive', 10, 3 );
 add_action( 'init', 'ai4seo_schedule_taxonomy_proxy_sync', 20 );
 add_action( 'init', 'ai4seo_maybe_prepare_taxonomy_generation_index', 21 );
 add_action( AI4SEO_TAXONOMY_PROXY_SYNC_CRON_HOOK, 'ai4seo_taxonomy_proxy_sync_cron_job' );
 add_action( AI4SEO_TAXONOMY_PROXY_CONTINUATION_CRON_HOOK, 'ai4seo_taxonomy_proxy_sync_cron_job' );
+add_action( 'ai4seo_taxonomy_proxy_sync', 'ai4seo_dispatch_legacy_taxonomy_event' );
+add_action( 'ai4seo_taxonomy_proxy_sync_continue', 'ai4seo_dispatch_legacy_taxonomy_event' );
 register_deactivation_hook( AI4SEO_PLUGIN_FILE, 'ai4seo_unschedule_taxonomy_proxy_sync' );
 
 // Preserve post edits during storage migration in REST, CLI, cron and frontend requests too.
@@ -77,6 +87,9 @@ add_action( 'added_post_meta', 'ai4seo_sync_third_party_postmeta_change_to_activ
 add_action( 'updated_post_meta', 'ai4seo_sync_third_party_postmeta_change_to_active_metadata', 10, 4 );
 add_action( 'deleted_post_meta', 'ai4seo_sync_third_party_postmeta_change_to_active_metadata', 10, 4 );
 add_action( 'before_delete_post', 'ai4seo_track_deleting_post_for_third_party_seo_metadata_sync' );
+
+// WPML writes translated JSON directly to postmeta, outside the SOOZ editor save.
+add_action( 'wpml_pro_translation_completed', 'ai4seo_sync_completed_wpml_metadata', 999, 3 ); // phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedHooknameFound -- Public WPML completion action.
 
 // Squirrly persists its snippet outside postmeta; cover both its purple Save button and WordPress post saves.
 add_action( 'sq_save_seo_after', 'ai4seo_sync_squirrly_seo_editor_save_to_active_metadata' );

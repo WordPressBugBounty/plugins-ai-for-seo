@@ -434,8 +434,7 @@ function ai4seo_inject_our_meta_tags_into_the_html_head( string $full_html_buffe
 		$add_this_meta_tags = array();
 
 		// Read prefix- and suffix-settings.
-		$ai4seo_metadata_prefixes = ai4seo_get_setting( AI4SEO_SETTING_METADATA_PREFIXES );
-		$ai4seo_metadata_suffixes = ai4seo_get_setting( AI4SEO_SETTING_METADATA_SUFFIXES );
+		list( $ai4seo_metadata_prefixes, $ai4seo_metadata_suffixes ) = ai4seo_get_localized_metadata_affixes( $post_id, $context['source'] ?? null );
 
 		// Build metadata tags from the selected values while preserving the registry's output shapes.
 		foreach ( $add_this_metadata as $this_metadata_identifier => $this_metadata_content ) {
@@ -521,23 +520,19 @@ function ai4seo_inject_our_meta_tags_into_the_html_head( string $full_html_buffe
 			// find a suitable position for our meta tags.
 			$our_meta_tags_position = 0;
 
-			// consider the charset meta tag position, if it's near the head start.
-			if ( isset( $found_third_party_meta_tags['charset'] ) ) {
-				$charset_meta_tags_position = $found_third_party_meta_tags['charset']['offset'] + strlen( $found_third_party_meta_tags['charset']['raw-html'] );
-
-				// set $charset_meta_tags_position as our meta tags position if it's not further away than 100 characters.
-				if ( $charset_meta_tags_position < 100 ) {
-					$our_meta_tags_position = $charset_meta_tags_position;
+			// A qualifying viewport takes precedence over charset, regardless of document order.
+			foreach ( array(
+				'charset'  => 100,
+				'viewport' => 200,
+			) as $tag_name => $byte_limit ) {
+				$tag = $found_third_party_meta_tags[ $tag_name ] ?? null;
+				if ( null === $tag ) {
+					continue;
 				}
-			}
 
-			// consider the viewport meta tag position, if it's near the head start.
-			if ( isset( $found_third_party_meta_tags['viewport'] ) ) {
-				$viewport_meta_tags_position = $found_third_party_meta_tags['viewport']['offset'] + strlen( $found_third_party_meta_tags['viewport']['raw-html'] );
-
-				// set $viewport_meta_tags_position as our meta tags position if it's not further away than 200 characters.
-				if ( $viewport_meta_tags_position < 200 ) {
-					$our_meta_tags_position = $viewport_meta_tags_position;
+				$tag_end = $tag['offset'] + strlen( $tag['raw-html'] );
+				if ( $tag_end < $byte_limit ) {
+					$our_meta_tags_position = $tag_end;
 				}
 			}
 

@@ -2964,21 +2964,13 @@ function ai4seo_get_analysis_notification( array $analysis, array $update ): arr
 
 
 /**
- * Update the notification describing changes since the last known plugin version.
+ * Collect important changelog entries newer than the last known plugin version.
  *
+ * @param array  $full_change_log Ordered plugin changelog entries.
  * @param string $last_known_plugin_version Last plugin version known to the user.
- * @param bool   $force Whether to force the notification to be refreshed.
- * @return void
+ * @return array Change count, first three examples and affected versions.
  */
-function ai4seo_check_for_plugin_update_notification( $last_known_plugin_version, $force = false ) {
-	if ( ! ai4seo_singleton( __FUNCTION__ ) ) {
-		return;
-	}
-
-	$notification_index = 'plugin-update';
-
-	// go through change log and collect useful data.
-	$full_change_log        = ai4seo_get_change_log();
+function ai4seo_collect_plugin_update_notification_changes( array $full_change_log, $last_known_plugin_version ): array {
 	$total_num_changes      = 0;
 	$change_log_examples    = array();
 	$missed_plugin_versions = array();
@@ -2988,7 +2980,7 @@ function ai4seo_check_for_plugin_update_notification( $last_known_plugin_version
 			continue;
 		}
 
-		// we can break here since there are no versions lower than the last known plugin version left.
+		// Stop at the existing version boundary; changelog entries retain their source order.
 		if ( ! isset( $change_log_entry['version'] ) || version_compare( $change_log_entry['version'], $last_known_plugin_version, '<=' ) ) {
 			break;
 		}
@@ -3007,31 +2999,26 @@ function ai4seo_check_for_plugin_update_notification( $last_known_plugin_version
 		}
 	}
 
-	// if we only have one entry and this contains "maintenance" updates, we skip showing this notification.
-	if ( count( $change_log_examples ) === 1 ) {
-		$first_change_log_example = reset( $change_log_examples );
+	return array(
+		'total_num_changes'      => $total_num_changes,
+		'change_log_examples'    => $change_log_examples,
+		'missed_plugin_versions' => $missed_plugin_versions,
+	);
+}
 
-		if ( stripos( $first_change_log_example, 'Maintenance' ) !== false ) {
-			ai4seo_remove_notification( $notification_index );
-			return;
-		}
-	}
 
-	if ( ! $missed_plugin_versions ) {
-		ai4seo_remove_notification( $notification_index );
-		return;
-	}
-
-	// if we have dismissed this notification before, we don't show it again.
-	if ( ! $force && ai4seo_is_notification_dismissed( $notification_index ) ) {
-		return;
-	}
-
-	$remaining_changes = ( $total_num_changes - count( $change_log_examples ) );
-
-	// build message.
+/**
+ * Build the message describing important changes since the last known plugin version.
+ *
+ * @param string $last_known_plugin_version Last plugin version known to the user.
+ * @param int    $total_num_changes Total number of important changes.
+ * @param array  $change_log_examples First changes in changelog order.
+ * @param int    $remaining_changes Number of changes omitted from the examples.
+ * @return string Notification message HTML.
+ */
+function ai4seo_get_plugin_update_notification_message( $last_known_plugin_version, $total_num_changes, array $change_log_examples, $remaining_changes ): string {
 	$message = sprintf(
-	/* translators: 1: Plugin name, 2: Plugin version, 3: Plugin versions */
+		/* translators: 1: Plugin name, 2: Previous version, 3: Current version, 4: Number of important changes. */
 		esc_html__( 'Heads up! %1$s has been updated from version %2$s to version %3$s, and it includes %4$s important improvements:', 'ai-for-seo' ),
 		'<strong>' . AI4SEO_PLUGIN_NAME . '</strong>',
 		$last_known_plugin_version,
@@ -3059,7 +3046,41 @@ function ai4seo_check_for_plugin_update_notification( $last_known_plugin_version
 		$message .= esc_html__( '👉 Check out the full changelog by clicking the button below.', 'ai-for-seo' );
 	}
 
-	// push the notification.
+	return $message;
+}
+
+
+/**
+ * Update the notification describing changes since the last known plugin version.
+ *
+ * @param string $last_known_plugin_version Last plugin version known to the user.
+ * @param bool   $force Whether to force the notification to be refreshed.
+ * @return void
+ */
+function ai4seo_check_for_plugin_update_notification( $last_known_plugin_version, $force = false ) {
+	if ( ! ai4seo_singleton( __FUNCTION__ ) ) {
+		return;
+	}
+
+	$notification_index = 'plugin-update';
+
+	$change_log_summary  = ai4seo_collect_plugin_update_notification_changes( ai4seo_get_change_log(), $last_known_plugin_version );
+	$total_num_changes   = $change_log_summary['total_num_changes'];
+	$change_log_examples = $change_log_summary['change_log_examples'];
+	$maintenance_only    = 1 === count( $change_log_examples ) && false !== stripos( $change_log_examples[0], 'Maintenance' );
+
+	if ( $maintenance_only || ! $change_log_summary['missed_plugin_versions'] ) {
+		ai4seo_remove_notification( $notification_index );
+		return;
+	}
+
+	if ( ! $force && ai4seo_is_notification_dismissed( $notification_index ) ) {
+		return;
+	}
+
+	$remaining_changes = $total_num_changes - count( $change_log_examples );
+	$message           = ai4seo_get_plugin_update_notification_message( $last_known_plugin_version, $total_num_changes, $change_log_examples, $remaining_changes );
+
 	ai4seo_push_notification(
 		$notification_index,
 		$message,
@@ -3115,6 +3136,29 @@ function ai4seo_check_for_heavy_db_operations_disabled_notification( bool $force
 
 
 /**
+ * Build the informational message shown when WPML is active.
+ *
+ * @return string Translated notification HTML.
+ */
+function ai4seo_get_wpml_heads_up_notification_message(): string {
+	$message = sprintf(
+		/* translators: 1: Plugin name “WPML”, 2: Your plugin name */
+		esc_html__( 'Just a heads-up — this isn’t a warning. %1$s is currently active on your website, and %2$s is fully compatible with it. Here are a few useful tips tailored to your setup:', 'ai-for-seo' ),
+		'<strong>WPML</strong>',
+		'<span class="ai4seo-plugin-name">' . AI4SEO_PLUGIN_NAME . '</span>'
+	);
+	$message     .= '<ul>';
+		$message .= '<li>1. ' . esc_html__( 'Metadata and media attributes should be generated for each entry in every language. For this reason, the total number displayed on the dashboard appears higher, as each entry is processed separately for each language.', 'ai-for-seo' ) . '</li>';
+		$message .= '<li>2. ' . esc_html__( "For best results, we recommend keeping the language settings at \"automatic\", as this ensures the metadata is generated correctly for each language using WPML's language detection.", 'ai-for-seo' ) . '</li>';
+	$message     .= '</ul>';
+
+	$message .= esc_html__( 'You may safely dismiss this notification, once you are aware of the above.', 'ai-for-seo' );
+
+	return $message;
+}
+
+
+/**
  * Update the informational notification shown when WPML is active.
  *
  * @param bool $force Whether to force the notification to be refreshed.
@@ -3138,21 +3182,25 @@ function ai4seo_check_for_wpml_heads_up_notification( $force = false ) {
 		return;
 	}
 
-	$message = sprintf(
-		/* translators: 1: Plugin name “WPML”, 2: Your plugin name */
-		esc_html__( 'Just a heads-up — this isn’t a warning. %1$s is currently active on your website, and %2$s is fully compatible with it. Here are a few useful tips tailored to your setup:', 'ai-for-seo' ),
-		'<strong>WPML</strong>',
-		'<span class="ai4seo-plugin-name">' . AI4SEO_PLUGIN_NAME . '</span>'
+	ai4seo_push_routine_notification( $notification_index, ai4seo_get_wpml_heads_up_notification_message(), $force );
+}
+
+
+/**
+ * Build the rating-request notification message.
+ *
+ * @return string Translated notification HTML.
+ */
+function ai4seo_get_rate_us_notification_message(): string {
+	$message  = esc_html__( "We hope you're enjoying the plugin and we'd love to hear your feedback and thoughts on your experience. Leaving a comment and rating our plugin using the button below truly helps us with further development and allows us to maintain high support standards. Your input is greatly appreciated!", 'ai-for-seo' );
+	$message .= '<br><br>' . sprintf(
+		/* translators: %s: plugin name */
+		esc_html__( 'On behalf of the entire %s team, thank you for your support!', 'ai-for-seo' ),
+		esc_html( AI4SEO_PLUGIN_NAME )
 	);
-	$message     .= '<ul>';
-		$message .= '<li>1. ' . esc_html__( 'Metadata and media attributes should be generated for each entry in every language. For this reason, the total number displayed on the dashboard appears higher, as each entry is processed separately for each language.', 'ai-for-seo' ) . '</li>';
-		$message .= '<li>2. ' . esc_html__( "For best results, we recommend keeping the language settings at \"automatic\", as this ensures the metadata is generated correctly for each language using WPML's language detection.", 'ai-for-seo' ) . '</li>';
-	$message     .= '</ul>';
+	$message .= ' ❤️';
 
-	$message .= esc_html__( 'You may safely dismiss this notification, once you are aware of the above.', 'ai-for-seo' );
-
-	// push the notification.
-	ai4seo_push_routine_notification( $notification_index, $message, $force );
+	return $message;
 }
 
 
@@ -3183,17 +3231,9 @@ function ai4seo_check_for_rate_us_notification( $force = false ) {
 
 	// todo: user already rated us, no need to show the rate us notification again.
 
-	$message  = esc_html__( "We hope you're enjoying the plugin and we'd love to hear your feedback and thoughts on your experience. Leaving a comment and rating our plugin using the button below truly helps us with further development and allows us to maintain high support standards. Your input is greatly appreciated!", 'ai-for-seo' );
-	$message .= '<br><br>' . sprintf(
-			/* translators: %s: plugin name */
-		esc_html__( 'On behalf of the entire %s team, thank you for your support!', 'ai-for-seo' ),
-		esc_html( AI4SEO_PLUGIN_NAME )
-	);
-	$message .= ' ❤️';
-
 	ai4seo_push_routine_notification(
 		$notification_index,
-		$message,
+		ai4seo_get_rate_us_notification_message(),
 		$force,
 		array(
 			'notice_type'                             => 'notice-success',
@@ -3203,6 +3243,40 @@ function ai4seo_check_for_rate_us_notification( $force = false ) {
 			'is_robhub_account_synced_condition'      => true, // only show this notification if the RobHub account is synced.
 			'has_purchased_something_condition'       => true, // only show this notification if the user has purchased something.
 		)
+	);
+}
+
+
+/**
+ * Build the severity and message for a low-credit notification.
+ *
+ * @param mixed $current_credits_balance Current balance, preserving the caller's comparison and formatting semantics.
+ * @return array Notification notice_type and message.
+ */
+function ai4seo_get_low_credits_notification_content( $current_credits_balance ): array {
+	// Very low credits balance, show notice-error.
+	if ( $current_credits_balance < AI4SEO_VERY_LOW_CREDITS_THRESHOLD ) {
+		$notice_type = 'notice-error';
+		$message     = sprintf(
+			/* translators: %s: Remaining credits balance. */
+			__( "<span class='ai4seo-text-critical'>Remaining Credits: %s</span>. Your Credits are running very low.", 'ai-for-seo' ),
+			ai4seo_format_number_i18n( $current_credits_balance )
+		);
+	} else {
+		$notice_type = 'notice-warning';
+		$message     = sprintf(
+			/* translators: %s: Remaining credits balance. */
+			__( '<strong>Remaining Credits: %s</strong>. Your Credits are running low.', 'ai-for-seo' ),
+			ai4seo_format_number_i18n( $current_credits_balance )
+		);
+	}
+
+	$message .= '<br><br>' . __( 'To continue improving your remaining content, please consider purchasing more Credits using the <strong>Get more Credits</strong> button below. You can also activate <strong>Pay-As-You-Go</strong> to ensure you never run out of Credits.', 'ai-for-seo' );
+	$message .= '<br><br>' . __( "Have questions or need a custom quote? Just click the <strong>Get an exclusive quote</strong> button to contact us. We're happy to find a solution that fits your needs.", 'ai-for-seo' );
+
+	return array(
+		'notice_type' => $notice_type,
+		'message'     => $message,
 	);
 }
 
@@ -3237,25 +3311,9 @@ function ai4seo_check_for_low_credits_balance_notification( $force = false ) {
 		return;
 	}
 
-	// very low credits balance, show notice-error.
-	if ( $current_credits_balance < AI4SEO_VERY_LOW_CREDITS_THRESHOLD ) {
-		$notice_type = 'notice-error';
-		$message     = sprintf(
-			/* translators: %s: Remaining credits balance. */
-			__( "<span class='ai4seo-text-critical'>Remaining Credits: %s</span>. Your Credits are running very low.", 'ai-for-seo' ),
-			ai4seo_format_number_i18n( $current_credits_balance )
-		);
-	} else {
-		$notice_type = 'notice-warning';
-		$message     = sprintf(
-			/* translators: %s: Remaining credits balance. */
-			__( '<strong>Remaining Credits: %s</strong>. Your Credits are running low.', 'ai-for-seo' ),
-			ai4seo_format_number_i18n( $current_credits_balance )
-		);
-	}
-
-	$message .= '<br><br>' . __( 'To continue improving your remaining content, please consider purchasing more Credits using the <strong>Get more Credits</strong> button below. You can also activate <strong>Pay-As-You-Go</strong> to ensure you never run out of Credits.', 'ai-for-seo' );
-	$message .= '<br><br>' . __( "Have questions or need a custom quote? Just click the <strong>Get an exclusive quote</strong> button to contact us. We're happy to find a solution that fits your needs.", 'ai-for-seo' );
+	$notification_content = ai4seo_get_low_credits_notification_content( $current_credits_balance );
+	$notice_type          = $notification_content['notice_type'];
+	$message              = $notification_content['message'];
 
 	ai4seo_push_routine_notification(
 		$notification_index,
@@ -3453,23 +3511,7 @@ function ai4seo_check_for_robhub_account_error_notification( $api_response, $for
 	}
 
 	// Collect API diagnostics separately so the visible notice can stay action-oriented.
-	$technical_details = array();
-
-	if ( isset( $api_response['message'] ) && $api_response['message'] ) {
-		$technical_details[] = sprintf(
-			/* translators: %s: Technical API error message. */
-			__( 'API response: %s', 'ai-for-seo' ),
-			(string) $api_response['message']
-		);
-	}
-
-	if ( isset( $api_response['code'] ) && $api_response['code'] ) {
-		$technical_details[] = sprintf(
-			/* translators: %s: Internal support reference code. */
-			__( 'Support reference: #%s', 'ai-for-seo' ),
-			(string) $api_response['code']
-		);
-	}
+	$technical_details = ai4seo_get_account_error_notification_technical_details( $api_response );
 
 	// Lead with the recovery path; technical API data is available below only when RobHub sent it.
 	$message  = '<strong>' . esc_html__( 'License verification needs attention.', 'ai-for-seo' ) . '</strong> ';
@@ -3504,6 +3546,35 @@ function ai4seo_check_for_robhub_account_error_notification( $api_response, $for
 			'contact_us_info'                         => false,
 		)
 	);
+}
+
+
+/**
+ * Collect optional API diagnostics in their display order.
+ *
+ * @param mixed $api_response RobHub API response data, retaining the caller's input contract.
+ * @return array Technical detail strings for the existing escaped renderer.
+ */
+function ai4seo_get_account_error_notification_technical_details( $api_response ): array {
+	$technical_details = array();
+
+	if ( isset( $api_response['message'] ) && $api_response['message'] ) {
+		$technical_details[] = sprintf(
+			/* translators: %s: Technical API error message. */
+			__( 'API response: %s', 'ai-for-seo' ),
+			(string) $api_response['message']
+		);
+	}
+
+	if ( isset( $api_response['code'] ) && $api_response['code'] ) {
+		$technical_details[] = sprintf(
+			/* translators: %s: Internal support reference code. */
+			__( 'Support reference: #%s', 'ai-for-seo' ),
+			(string) $api_response['code']
+		);
+	}
+
+	return $technical_details;
 }
 
 
@@ -4010,6 +4081,107 @@ function ai4seo_append_discount_notification_call_to_action( string $discount_de
 
 
 /**
+ * Normalize discount presentation flags while preserving each field's default.
+ *
+ * @param array  $discount Discount configuration received from RobHub.
+ * @param string $discount_image_url Already validated banner URL, or an empty string.
+ * @return array Boolean show_generic_coupon_text, show_buttons_row and is_permanent flags.
+ */
+function ai4seo_get_discount_notification_display_flags( array $discount, string $discount_image_url ): array {
+	// Preserve the historical presentation flags only when a separately validated banner can satisfy them.
+	$show_generic_coupon_text = ! isset( $discount['show_generic_coupon_text'] )
+		|| ! is_scalar( $discount['show_generic_coupon_text'] )
+		|| (bool) filter_var( $discount['show_generic_coupon_text'], FILTER_VALIDATE_BOOLEAN );
+
+	if ( '' === $discount_image_url ) {
+		$show_generic_coupon_text = true;
+	}
+
+	$show_buttons_row = ! isset( $discount['show_buttons_row'] )
+		|| ( is_scalar( $discount['show_buttons_row'] )
+			&& (bool) filter_var( $discount['show_buttons_row'], FILTER_VALIDATE_BOOLEAN ) );
+	$is_permanent     = isset( $discount['is_permanent'] )
+		&& is_scalar( $discount['is_permanent'] )
+		&& (bool) filter_var( $discount['is_permanent'], FILTER_VALIDATE_BOOLEAN );
+
+	return array(
+		'show_generic_coupon_text' => $show_generic_coupon_text,
+		'show_buttons_row'         => $show_buttons_row,
+		'is_permanent'             => $is_permanent,
+	);
+}
+
+
+/**
+ * Select and format a discount description from normalized offer fields.
+ *
+ * @param string $discount_name Normalized offer name.
+ * @param string $discount_description Sanitized remote description.
+ * @param int    $discount_percentage Normalized discount percentage.
+ * @param bool   $discount_first_purchase_only Whether the offer is for a first purchase.
+ * @return string Prepared description, before the optional call to action.
+ */
+function ai4seo_get_discount_notification_description(
+	string $discount_name,
+	string $discount_description,
+	int $discount_percentage,
+	bool $discount_first_purchase_only
+): string {
+	// Pre-defined discount descriptions.
+	if ( 'early-bird' === $discount_name ) {
+		$discount_description = sprintf(
+			/* translators: 1: Discount percentage. 2: Remaining discount time. */
+			esc_html__( 'We hope you\'re enjoying your first steps with our plugin! We understand that getting started can be challenging, so to support you, we\'re offering a special Early Bird discount of %1$s%% off all your upcoming purchases within the next %2$s.', 'ai-for-seo' ),
+			'<strong>' . esc_html( ai4seo_format_number_i18n( $discount_percentage ) ) . '</strong>',
+			'<strong>{{EXPIRE_COUNTDOWN}}</strong>'
+		);
+	}
+
+	// Exclusive offer description.
+	if ( 'exclusive-offer' === $discount_name ) {
+		$discount_description = sprintf(
+			/* translators: 1: Discount percentage. 2: Remaining discount time. */
+			esc_html__( 'As a token of our appreciation, we\'re excited to offer you an exclusive discount of %1$s%% on all your Credits Pack purchases for the next %2$s.', 'ai-for-seo' ),
+			'<strong>' . esc_html( ai4seo_format_number_i18n( $discount_percentage ) ) . '</strong>',
+			'<strong>{{EXPIRE_COUNTDOWN}}</strong>'
+		);
+	}
+
+	// Build generic description.
+	if ( ! $discount_description ) {
+		if ( $discount_first_purchase_only ) {
+			$discount_description = sprintf(
+				/* translators: %s: Discount percentage. */
+				esc_html__( "As a welcome gift, we're offering you a %s discount on your first purchase.", 'ai-for-seo' ),
+				'<strong>' . esc_html( ai4seo_format_number_i18n( $discount_percentage ) ) . '%</strong>'
+			);
+			$discount_description .= '<br>👉 ';
+
+			$discount_description .= sprintf(
+				/* translators: %s: Discount countdown placeholder. */
+				esc_html__( 'This offer is only valid for the next %1$s, so make sure to claim it before it expires.', 'ai-for-seo' ),
+				'<strong>{{EXPIRE_COUNTDOWN}}</strong>'
+			);
+		} else {
+			$discount_description = sprintf(
+				/* translators: %s: Discount percentage. */
+				esc_html__( 'We\'re happily offering you a %1$s discount.', 'ai-for-seo' ),
+				'<strong>' . esc_html( ai4seo_format_number_i18n( $discount_percentage ) ) . '%</strong>',
+			);
+			$discount_description .= '<br>👉 ';
+			$discount_description .= ' ' . sprintf(
+				/* translators: %s: Discount countdown placeholder. */
+				esc_html__( 'You can use this discount for ALL your purchases within the next %1$s.', 'ai-for-seo' ),
+				'<strong>{{EXPIRE_COUNTDOWN}}</strong>'
+			);
+		}
+	}
+
+	return $discount_description;
+}
+
+
+/**
  * Update the active discount notification from RobHub discount data.
  *
  * @param array $discount Discount configuration received from RobHub.
@@ -4046,76 +4218,22 @@ function ai4seo_check_discount_notification( $discount, $allow_notification_forc
 		: '';
 	$discount_image_url           = ai4seo_sanitize_remote_notification_image_url( $discount['image'] ?? null );
 
-	// Preserve the historical presentation flags only when a separately validated banner can satisfy them.
-	$show_generic_coupon_text = ! isset( $discount['show_generic_coupon_text'] )
-		|| ! is_scalar( $discount['show_generic_coupon_text'] )
-		|| (bool) filter_var( $discount['show_generic_coupon_text'], FILTER_VALIDATE_BOOLEAN );
-
-	if ( '' === $discount_image_url ) {
-		$show_generic_coupon_text = true;
-	}
-
-	$show_buttons_row = ! isset( $discount['show_buttons_row'] )
-		|| ( is_scalar( $discount['show_buttons_row'] )
-			&& (bool) filter_var( $discount['show_buttons_row'], FILTER_VALIDATE_BOOLEAN ) );
-	$is_permanent     = isset( $discount['is_permanent'] )
-		&& is_scalar( $discount['is_permanent'] )
-		&& (bool) filter_var( $discount['is_permanent'], FILTER_VALIDATE_BOOLEAN );
+	$display_flags            = ai4seo_get_discount_notification_display_flags( $discount, $discount_image_url );
+	$show_generic_coupon_text = $display_flags['show_generic_coupon_text'];
+	$show_buttons_row         = $display_flags['show_buttons_row'];
+	$is_permanent             = $display_flags['is_permanent'];
 
 	// Only a different server-issued cycle may reset dismissal. Never resurrect an expiring offer.
 	$existing = ai4seo_get_repaired_notifications()['discount'] ?? array();
 	$instance = is_string( $discount['instance_id'] ?? null ) ? $discount['instance_id'] : '';
 	$force    = '' !== $instance && ! empty( $existing['offer_instance'] ) && $existing['offer_instance'] !== $instance;
 
-	// Pre-defined discount descriptions.
-	if ( 'early-bird' === $discount_name ) {
-		$discount_description = sprintf(
-			/* translators: 1: Discount percentage. 2: Remaining discount time. */
-			esc_html__( 'We hope you\'re enjoying your first steps with our plugin! We understand that getting started can be challenging, so to support you, we\'re offering a special Early Bird discount of %1$s%% off all your upcoming purchases within the next %2$s.', 'ai-for-seo' ),
-			'<strong>' . esc_html( ai4seo_format_number_i18n( $discount_percentage ) ) . '</strong>',
-			'<strong>{{EXPIRE_COUNTDOWN}}</strong>'
-		);
-	}
-
-	// exclusive offer description.
-	if ( 'exclusive-offer' === $discount_name ) {
-		$discount_description = sprintf(
-			/* translators: 1: Discount percentage. 2: Remaining discount time. */
-			esc_html__( 'As a token of our appreciation, we\'re excited to offer you an exclusive discount of %1$s%% on all your Credits Pack purchases for the next %2$s.', 'ai-for-seo' ),
-			'<strong>' . esc_html( ai4seo_format_number_i18n( $discount_percentage ) ) . '</strong>',
-			'<strong>{{EXPIRE_COUNTDOWN}}</strong>'
-		);
-	}
-
-	// build generic description.
-	if ( ! $discount_description ) {
-		if ( $discount_first_purchase_only ) {
-			$discount_description = sprintf(
-				/* translators: %s: Discount percentage. */
-				esc_html__( "As a welcome gift, we're offering you a %s discount on your first purchase.", 'ai-for-seo' ),
-				'<strong>' . esc_html( ai4seo_format_number_i18n( $discount_percentage ) ) . '%</strong>'
-			);
-			$discount_description .= '<br>👉 ';
-
-			$discount_description .= sprintf(
-				/* translators: %s: Discount countdown placeholder. */
-				esc_html__( 'This offer is only valid for the next %1$s, so make sure to claim it before it expires.', 'ai-for-seo' ),
-				'<strong>{{EXPIRE_COUNTDOWN}}</strong>'
-			);
-		} else {
-			$discount_description = sprintf(
-				/* translators: %s: Discount percentage. */
-				esc_html__( 'We\'re happily offering you a %1$s discount.', 'ai-for-seo' ),
-				'<strong>' . esc_html( ai4seo_format_number_i18n( $discount_percentage ) ) . '%</strong>',
-			);
-			$discount_description .= '<br>👉 ';
-			$discount_description .= ' ' . sprintf(
-				/* translators: %s: Discount countdown placeholder. */
-				esc_html__( 'You can use this discount for ALL your purchases within the next %1$s.', 'ai-for-seo' ),
-				'<strong>{{EXPIRE_COUNTDOWN}}</strong>'
-			);
-		}
-	}
+	$discount_description = ai4seo_get_discount_notification_description(
+		$discount_name,
+		$discount_description,
+		$discount_percentage,
+		$discount_first_purchase_only
+	);
 
 	// Store an image-free text fallback; rendering creates the typed banner locally from validated metadata.
 	$message = ai4seo_append_discount_notification_call_to_action( $discount_description, $show_buttons_row );

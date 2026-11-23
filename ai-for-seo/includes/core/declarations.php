@@ -14,7 +14,7 @@ if ( ! defined( 'ABSPATH' ) ) {
 // ¯¯¯¯¯¯¯¯¯¯¯¯¯¯¯¯¯¯¯¯¯¯¯¯¯¯¯¯¯¯¯¯¯¯¯¯¯¯¯¯¯¯¯¯¯¯¯¯¯¯¯¯¯¯¯¯¯¯¯¯¯¯¯¯¯¯¯¯¯¯¯¯¯¯¯¯¯¯¯¯¯¯¯¯¯¯¯¯¯¯¯.
 
 // Centralize plugin identity and asset-cache declarations consumed throughout bootstrap.
-const AI4SEO_PLUGIN_VERSION_NUMBER              = '2.6.3';
+const AI4SEO_PLUGIN_VERSION_NUMBER              = '2.6.4';
 const AI4SEO_PLUGIN_NAME                        = 'SOOZ - AI for SEO';
 const AI4SEO_SHORT_PLUGIN_NAME                  = 'SOOZ';
 const AI4SEO_PLUGIN_DESCRIPTION                 = 'One-Click SEO solution. SOOZ - AI for SEO helps your website to rank higher in Web Search results.';
@@ -138,10 +138,16 @@ const AI4SEO_TAXONOMY_PROXY_SYNC_OPTION_NAME            = 'ai4seo_taxonomy_proxy
 const AI4SEO_ANALYSIS_ISSUE_OPTION_PREFIX               = 'ai4seo_analysis_issue_v1_';
 const AI4SEO_ANALYSIS_ISSUE_MIGRATION_OPTION            = 'ai4seo_analysis_issue_inventory_v1';
 const AI4SEO_ANALYSIS_ISSUE_PAGE_SIZE                   = 50;
-const AI4SEO_TAXONOMY_PROXY_SYNC_CRON_HOOK              = 'ai4seo_taxonomy_proxy_sync';
-const AI4SEO_TAXONOMY_PROXY_CONTINUATION_CRON_HOOK      = 'ai4seo_taxonomy_proxy_sync_continue';
-const AI4SEO_TAXONOMY_PROXY_SYNC_BATCH_SIZE             = 200;
-const AI4SEO_TAXONOMY_PROXY_SYNC_TIME_LIMIT             = 10;
+const AI4SEO_TAXONOMY_PROXY_SYNC_CRON_HOOK              = 'ai4seo_taxonomy_inventory_due';
+const AI4SEO_TAXONOMY_PROXY_CONTINUATION_CRON_HOOK      = 'ai4seo_taxonomy_changes_due';
+const AI4SEO_TAXONOMY_PROXY_SYNC_BATCH_SIZE             = 25;
+const AI4SEO_TAXONOMY_PROXY_SYNC_TIME_LIMIT             = 2;
+const AI4SEO_TAXONOMY_BATCH_INTERVAL                    = 300; // Seconds between taxonomy packets.
+const AI4SEO_TAXONOMY_RETRY_MINUTES                     = array( 5, 15, 60 );
+const AI4SEO_TAXONOMY_CADENCE_OPTION                    = 'ai4seo_taxonomy_cadence_v1';
+const AI4SEO_TAXONOMY_WAKE_REPAIR_OPTION                = 'ai4seo_taxonomy_wake_repair';
+const AI4SEO_TAXONOMY_WORK_PREFIX                       = 'ai4seo_taxonomy_work_v1_';
+const AI4SEO_TAXONOMY_ATTRIBUTE_RENAMES_PREFIX          = 'ai4seo_taxonomy_attribute_renames_';
 const AI4SEO_MAX_DISPLAYABLE_ALREADY_READ_NOTIFICATIONS = 2;
 const AI4SEO_ANALYZE_PERFORMANCE_INTERVAL               = 7200; // 2h
 const AI4SEO_GLOBAL_NONCE_IDENTIFIER                    = 'ai4seo_ajax_nonce';
@@ -192,6 +198,9 @@ const AI4SEO_MYSQL_DATETIME_MINIMUM = '1000-01-01 00:00:00';
 // Custom instruction limits are tied to subscription status rather than one-off credit balances.
 const AI4SEO_CUSTOM_INSTRUCTIONS_FREE_LENGTH_LIMIT         = 200;
 const AI4SEO_CUSTOM_INSTRUCTIONS_SUBSCRIPTION_LENGTH_LIMIT = 1000;
+
+const AI4SEO_AFFIX_MAX_LENGTH         = 48;
+const AI4SEO_TEXT_PLACEHOLDER_PATTERN = '/\{([A-Z0-9_]+)}|\[([A-Z0-9_]+)]|%%([A-Z0-9_]+)%%/i';
 
 const AI4SEO_CRON_JOBS_ENABLED = true; // set to true to enable cron jobs, false to disable them.
 
@@ -286,6 +295,19 @@ const AI4SEO_METADATA_KEYWORDS_RECOMMENDED_MAX_ITEMS = 10;
  */
 function ai4seo_get_change_log(): array {
 	return array(
+		array(
+			'date'      => '2026-11-23',
+			'version'   => '2.6.4',
+			'important' => false,
+			'updates'   => array(
+				'Reduced background work on sites with large category, tag, and product attribute lists by processing changed terms between weekly checks.',
+				'Preserved saved SEO metadata when a WooCommerce product attribute is renamed more than once.',
+				'Corrected the media waiting list and its count to include only formats enabled for SEO Autopilot.',
+				'Added individual saved SEO fields to WPML translation jobs and made SEO prefixes and suffixes available in String Translation.',
+				'Added a way to clear the missing-fields filter on taxonomy lists while keeping the current search and availability filters.',
+				'Bug Fixes & Maintenance: Fixed 2 minor bugs.',
+			),
+		),
 		array(
 			'date'      => '2026-11-13',
 			'version'   => '2.6.3',
@@ -985,6 +1007,8 @@ const AI4SEO_THIRD_PARTY_PLUGIN_BETHEME = 'betheme';
 
 // multi-language plugins.
 const AI4SEO_THIRD_PARTY_PLUGIN_WPML = 'wpml';
+// WPML uses this context to find stored translations across plugin name changes.
+const AI4SEO_WPML_STRING_CONTEXT = 'SOOZ - AI for SEO';
 
 // attachments / images plugins.
 const AI4SEO_THIRD_PARTY_PLUGIN_NEXTGEN_GALLERY = 'nextgen-gallery';

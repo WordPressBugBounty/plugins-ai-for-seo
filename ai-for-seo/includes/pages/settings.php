@@ -30,6 +30,8 @@ if ( ! ai4seo_can_administer_plugin() ) {
 global $ai4seo_settings;
 global $ai4seo_fallback_allowed_user_roles;
 
+ai4seo_register_wpml_metadata_affixes();
+
 // Prepare variable for the user-roles.
 $ai4seo_allowed_user_roles = ai4seo_get_all_possible_user_roles();
 
@@ -1225,8 +1227,9 @@ echo "<div class='ai4seo-form ai4seo-unsaved-changes-warnings'>";
 				$ai4seo_this_setting_input_name   = ai4seo_get_prefixed_input_name( $ai4seo_this_setting_name );
 				$ai4seo_this_setting_input_value  = ai4seo_get_setting( $ai4seo_this_setting_name );
 				$ai4seo_this_setting_description  = __( 'Overwrite existing metadata when using SEO Autopilot. If disabled, only missing metadata will be generated.', 'ai-for-seo' );
-				$ai4seo_this_setting_description .= '<br><br>';
+				$ai4seo_this_setting_description .= "<span class='ai4seo-metadata-overwrite-warning'><br><br>";
 				$ai4seo_this_setting_description .= __( '<strong>Warning:</strong> Permanently overwrites existing metadata. Backup recommended before activating SEO Autopilot.', 'ai-for-seo' );
+				$ai4seo_this_setting_description .= '</span>';
 
 				// Divider.
 				echo "<hr class='ai4seo-form-item-divider'>";
@@ -1332,7 +1335,8 @@ echo "<div class='ai4seo-form ai4seo-unsaved-changes-warnings'>";
 
 				echo "<p class='ai4seo-form-item-description'>";
 					ai4seo_echo_wp_kses( __( 'Control how focus keyphrases are generated <strong>when a meta title and meta description already exist</strong> for an entry. This only affects SEO Autopilot (bulk generation).', 'ai-for-seo' ) );
-					echo '<br><br>';
+				echo '</p>';
+				echo "<p class='ai4seo-form-item-description ai4seo-keyphrase-overwrite-warning'>";
 					ai4seo_echo_wp_kses( __( '<strong>Attention:</strong> For "Regenerate metadata", make sure that Meta Title and Meta Description are checked in the "Overwrite Existing Metadata" setting.', 'ai-for-seo' ) );
 				echo '</p>';
 				echo '</div>';
@@ -1840,8 +1844,9 @@ echo "<div class='ai4seo-form ai4seo-unsaved-changes-warnings'>";
 				$ai4seo_this_setting_input_name   = ai4seo_get_prefixed_input_name( $ai4seo_this_setting_name );
 				$ai4seo_this_setting_input_value  = ai4seo_get_setting( $ai4seo_this_setting_name );
 				$ai4seo_this_setting_description  = __( 'Overwrite existing media attributes when using SEO Autopilot. If disabled, only missing attributes will be generated.', 'ai-for-seo' );
-				$ai4seo_this_setting_description .= '<br><br>';
+				$ai4seo_this_setting_description .= "<span class='ai4seo-media-overwrite-warning'><br><br>";
 				$ai4seo_this_setting_description .= __( '<strong>Warning:</strong> Permanently overwrites existing media attributes. Backup recommended before activating SEO Autopilot.', 'ai-for-seo' );
+				$ai4seo_this_setting_description .= '</span>';
 
 				// Divider.
 				echo "<hr class='ai4seo-form-item-divider'>";

@@ -86,6 +86,220 @@ function ai4seo_get_post_language_code_by_multilanguage_plugins( int $post_id ):
 
 
 /**
+ * Register the original metadata affixes in WPML String Translation.
+ *
+ * @return bool Whether registration finished or String Translation is inactive.
+ */
+function ai4seo_register_wpml_metadata_affixes(): bool {
+	if ( ! has_action( 'wpml_register_single_string' ) ) {
+		return true;
+	}
+
+	$complete = true;
+	try {
+		$source_language = apply_filters( 'wpml_default_language', null ); // phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedHooknameFound -- WPML public API.
+		foreach ( array( AI4SEO_SETTING_METADATA_PREFIXES, AI4SEO_SETTING_METADATA_SUFFIXES ) as $setting ) {
+			$values = ai4seo_get_setting( $setting, $read_succeeded );
+			if ( ! $read_succeeded || ! is_array( $values ) ) {
+				$complete = false;
+				continue;
+			}
+			foreach ( AI4SEO_AVAILABLE_METADATA_IDENTIFIERS as $identifier ) {
+				$value = $values[ $identifier ] ?? '';
+				if ( is_string( $value ) && '' !== $value ) {
+					do_action(
+						'wpml_register_single_string', // phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedHooknameFound -- WPML public API.
+						AI4SEO_WPML_STRING_CONTEXT,
+						$setting . ':' . $identifier,
+						$value,
+						false,
+						$source_language
+					);
+				}
+			}
+		}
+	} catch ( Throwable $exception ) {
+		ai4seo_debug_message( 731123001, 'WPML metadata string registration failed.', true );
+		return false;
+	}
+	return $complete;
+}
+
+
+/**
+ * Retire only catalog entries whose known original was cleared by this settings save.
+ *
+ * @param array $changes Verified old and new settings maps from the committed patch.
+ * @return bool Whether all required removals were handed to String Translation.
+ */
+function ai4seo_unregister_cleared_wpml_metadata_affixes( array $changes ): bool {
+	if ( ! has_action( 'wpml_register_single_string' ) ) {
+		return true;
+	}
+	$complete = true;
+	foreach ( array( AI4SEO_SETTING_METADATA_PREFIXES, AI4SEO_SETTING_METADATA_SUFFIXES ) as $setting ) {
+		if ( ! isset( $changes[ $setting ] ) ) {
+			continue;
+		}
+		list( $before, $after ) = $changes[ $setting ];
+		foreach ( AI4SEO_AVAILABLE_METADATA_IDENTIFIERS as $identifier ) {
+			if ( ! is_string( $before[ $identifier ] ?? null ) || '' === $before[ $identifier ] || '' !== ( $after[ $identifier ] ?? '' ) ) {
+				continue;
+			}
+			try {
+				// A later settings save may already have restored this original.
+				$current = ai4seo_inspect_settings();
+				if ( ! $current['readable'] || isset( $current['issues'][ $setting ] ) ) {
+					$complete = false;
+					continue;
+				}
+				if ( '' !== ( $current['settings'][ $setting ][ $identifier ] ?? '' ) ) {
+					continue;
+				}
+				if ( ! function_exists( 'icl_unregister_string' ) || false === icl_unregister_string( AI4SEO_WPML_STRING_CONTEXT, $setting . ':' . $identifier ) ) {
+					$complete = false;
+				}
+			} catch ( Throwable $exception ) {
+				ai4seo_debug_message( 731123002, 'WPML metadata string removal failed.', true );
+				$complete = false;
+			}
+		}
+	}
+	return $complete;
+}
+
+
+/**
+ * Read affixes in the entry language before its placeholders are expanded.
+ *
+ * @param int        $post_id Post or taxonomy representative ID.
+ * @param array|null $term_source Validated archive source when already available.
+ * @return array Prefix and suffix maps, in that order.
+ */
+function ai4seo_get_localized_metadata_affixes( int $post_id, ?array $term_source = null ): array {
+	$settings = array( AI4SEO_SETTING_METADATA_PREFIXES, AI4SEO_SETTING_METADATA_SUFFIXES );
+	$maps     = array();
+	foreach ( $settings as $setting ) {
+		$values = ai4seo_get_setting( $setting );
+		$maps[] = is_array( $values ) ? $values : array();
+	}
+	if ( ! has_filter( 'wpml_translate_single_string' ) ) {
+		return $maps;
+	}
+
+	$translatable = array();
+	foreach ( $settings as $index => $setting ) {
+		foreach ( AI4SEO_AVAILABLE_METADATA_IDENTIFIERS as $identifier ) {
+			$original = $maps[ $index ][ $identifier ] ?? '';
+			if ( is_string( $original ) && '' !== $original ) {
+				$translatable[ $index ][ $identifier ] = $original;
+			}
+		}
+	}
+	if ( ! $translatable ) {
+		return $maps;
+	}
+
+	if ( null === $term_source && ai4seo_is_taxonomy_proxy( $post_id ) ) {
+		$archive = ai4seo_get_taxonomy_proxy_editor_context( $post_id );
+		if ( is_wp_error( $archive ) ) {
+			return $maps;
+		}
+		$term_source = $archive['source'];
+	}
+	$language = null === $term_source
+		? ai4seo_get_post_language_code_by_multilanguage_plugins( $post_id )
+		: ai4seo_get_term_language_code_by_multilanguage_plugins( $term_source );
+	if ( '' === $language ) {
+		return $maps;
+	}
+
+	foreach ( $translatable as $index => $fields ) {
+		foreach ( $fields as $identifier => $original ) {
+			$translated = apply_filters(
+				'wpml_translate_single_string', // phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedHooknameFound -- WPML public API.
+				$original,
+				AI4SEO_WPML_STRING_CONTEXT,
+				$settings[ $index ] . ':' . $identifier,
+				$language
+			);
+			if ( is_string( $translated ) && '' !== trim( $translated ) && $original !== $translated
+				&& ai4seo_mb_strlen( $translated ) <= AI4SEO_AFFIX_MAX_LENGTH
+				&& ai4seo_get_metadata_affix_placeholders( $original ) === ai4seo_get_metadata_affix_placeholders( $translated ) ) {
+				$maps[ $index ][ $identifier ] = $translated;
+			}
+		}
+	}
+	return $maps;
+}
+
+
+/**
+ * Mirror completed JSON subfields that match the translated post's authoritative storage.
+ *
+ * @param int   $post_id Translated post ID.
+ * @param array $fields Translation job fields.
+ * @param mixed $job WPML translation job.
+ */
+function ai4seo_sync_completed_wpml_metadata( $post_id, $fields = array(), $job = null ): void {
+	$post_id = ai4seo_normalize_database_id( $post_id );
+	if ( ! $post_id || ! is_array( $fields ) || (int) ( $job->original_doc_id ?? 0 ) === $post_id ) {
+		return;
+	}
+
+	$translations    = array();
+	$ambiguous       = array();
+	$excluded        = array();
+	$provider_fields = ai4seo_get_third_party_seo_plugin_inbound_sync_details_by_postmeta_key();
+	foreach ( $fields as $key => $field ) {
+		if ( ! is_array( $field ) ) {
+			continue;
+		}
+		$type = $field['field_type'] ?? $key;
+		// WPML encodes a custom field as field-{meta key}-{row index}[-{nested key}], escaping nested hyphens as :::.
+		if ( ! is_string( $type ) || ! preg_match( '/^field-(.+?)-[0-9]+(?:-(.+))?$/D', $type, $parts ) ) {
+			continue;
+		}
+		$meta_key = $parts[1];
+		$subkey   = str_replace( ':::', '-', $parts[2] ?? '' );
+		if ( isset( $provider_fields[ $meta_key ] ) ) {
+			// Respect provider-native translations in the same job, including a complete compound custom field.
+			$mapping = $provider_fields[ $meta_key ];
+			$members = $mapping['metadata_identifier_by_array_key'] ?? array();
+			$targets = isset( $mapping['metadata_identifier'] ) ? array( $mapping['metadata_identifier'] ) : $members;
+			if ( $members && '' !== $subkey ) {
+				$targets = isset( $members[ $subkey ] ) ? array( $members[ $subkey ] ) : array();
+			}
+			foreach ( $targets as $identifier ) {
+				$excluded[ $identifier ][] = $mapping['plugin_identifier'];
+			}
+			continue;
+		}
+		if ( AI4SEO_POST_META_ACTIVE_METADATA_META_KEY !== $meta_key || empty( $field['finished'] )
+			|| ! in_array( $subkey, AI4SEO_AVAILABLE_METADATA_IDENTIFIERS, true ) || ! is_string( $field['data'] ?? null ) ) {
+			continue;
+		}
+		if ( isset( $translations[ $subkey ] ) && $translations[ $subkey ] !== $field['data'] ) {
+			$ambiguous[ $subkey ] = true;
+		}
+		$translations[ $subkey ] = $field['data'];
+	}
+
+	$translations = array_diff_key( $translations, $ambiguous );
+	if ( ! $translations || ! ai4seo_is_metadata_sync_post_supported( $post_id ) || ai4seo_is_taxonomy_proxy( $post_id ) ) {
+		return;
+	}
+	$confirmed = ai4seo_get_confirmed_active_metadata_updates( $translations, ai4seo_read_active_metadata_resolved_view( $post_id ) );
+	foreach ( $confirmed as $identifier => $value ) {
+		ai4seo_update_third_party_seo_plugins_metadata( $post_id, $identifier, $value, true, $may_have_committed, $diagnostics, $excluded[ $identifier ] ?? array() );
+	}
+	if ( $confirmed ) {
+		ai4seo_purge_frontend_cache_for_post( $post_id );
+	}
+}
+
+
+/**
  * Returns active WPML languages as labels keyed by language code.
  *
  * Uses WPML's active-language filter so settings and list filters share the same language scope.

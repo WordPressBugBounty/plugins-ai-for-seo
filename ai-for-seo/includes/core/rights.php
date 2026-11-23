@@ -493,9 +493,7 @@ function ai4seo_can_edit_others_posts_for_post_types( array $post_types ): bool 
 
 	foreach ( $post_types as $post_type ) {
 		$post_type_object = get_post_type_object( $post_type );
-		$edit_others_cap  = is_object( $post_type_object ) && isset( $post_type_object->cap->edit_others_posts )
-			? (string) $post_type_object->cap->edit_others_posts
-			: '';
+		$edit_others_cap  = (string) ( $post_type_object->cap->edit_others_posts ?? '' );
 
 		if ( '' === $edit_others_cap || ! current_user_can( $edit_others_cap ) ) {
 			return false;

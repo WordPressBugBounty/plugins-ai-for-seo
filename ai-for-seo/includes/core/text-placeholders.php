@@ -273,7 +273,7 @@ function ai4seo_replace_text_placeholders( string $text, array $replacements ): 
 
 	// Resolve all delimiter styles through one case-insensitive replacement map.
 	return (string) preg_replace_callback(
-		'/\{([A-Z0-9_]+)}|\[([A-Z0-9_]+)]|%%([A-Z0-9_]+)%%/i',
+		AI4SEO_TEXT_PLACEHOLDER_PATTERN,
 		static function ( $matches ) use ( $replacements ) {
 			$placeholder = '';
 
@@ -297,6 +297,26 @@ function ai4seo_replace_text_placeholders( string $text, array $replacements ): 
 		},
 		$text
 	);
+}
+
+
+/**
+ * Identify metadata placeholders independently of their order, case and delimiter style.
+ *
+ * @param string $text Original or translated prefix or suffix.
+ * @return string[] Sorted names, retaining repeated placeholders.
+ */
+function ai4seo_get_metadata_affix_placeholders( string $text ): array {
+	preg_match_all( AI4SEO_TEXT_PLACEHOLDER_PATTERN, $text, $matches );
+	$names = array();
+	foreach ( $matches[0] as $token ) {
+		$name = strtoupper( trim( $token, '{}[]%' ) );
+		if ( in_array( $name, array( 'TITLE', 'POST_ID', 'WEBSITE_NAME', 'WEBSITE_URL', 'PRODUCT_NAME', 'PRODUCT_PRICE' ), true ) ) {
+			$names[] = $name;
+		}
+	}
+	sort( $names, SORT_STRING );
+	return $names;
 }
 
 

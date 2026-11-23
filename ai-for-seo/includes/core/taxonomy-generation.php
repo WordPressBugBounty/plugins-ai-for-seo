@@ -38,7 +38,7 @@ function ai4seo_get_term_language_code_by_multilanguage_plugins( array $source )
 		null,
 		array(
 			'element_id'   => $source['term_taxonomy_id'],
-			'element_type' => 'tax_' . $source['taxonomy'],
+			'element_type' => $source['taxonomy'],
 		)
 	);
 	return is_string( $language ) ? sanitize_key( $language ) : '';

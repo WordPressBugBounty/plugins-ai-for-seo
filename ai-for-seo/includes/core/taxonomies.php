@@ -278,12 +278,40 @@ function ai4seo_is_valid_taxonomy_proxy_sync_progress( $progress ): bool {
 			return false;
 		}
 	}
+	if ( array_key_exists( 'inventory_resume_id', $progress ) ) {
+		$next = $progress['inventory_resume_id'];
+		if ( 'completed' === $progress['phase'] || ! is_int( $next ) || $next <= $progress['cursor']
+			|| $next > $progress[ 'source' === $progress['phase'] ? 'source_upper' : 'proxy_upper' ] ) {
+			return false;
+		}
+	}
 	if ( isset( $progress['issue_cursor'] ) && ( ! is_int( $progress['issue_cursor'] ) || $progress['issue_cursor'] < 0 ) ) {
+		return false;
+	}
+	foreach ( array( 'last_full', 'retry_at', 'failures', 'repair_at', 'repair_failures', 'post_issue_cursor' ) as $field ) {
+		if ( array_key_exists( $field, $progress ) && ( ! is_int( $progress[ $field ] ) || $progress[ $field ] < 0 ) ) {
+			return false;
+		}
+	}
+	$issue_prefixes = array(
+		'post_issue_after'  => 'post_',
+		'term_issue_after'  => 'term_taxonomy_',
+		'post_issue_resume' => 'post_',
+	);
+	foreach ( $issue_prefixes as $field => $prefix ) {
+		if ( isset( $progress[ $field ] ) && ( ! is_string( $progress[ $field ] ) || 0 !== strpos( $progress[ $field ], AI4SEO_ANALYSIS_ISSUE_OPTION_PREFIX . $prefix ) ) ) {
+			return false;
+		}
+	}
+	if ( ( isset( $progress['term_issues_yield'] ) && ! is_bool( $progress['term_issues_yield'] ) )
+		|| ( isset( $progress['post_issues_pending'] ) && ! is_bool( $progress['post_issues_pending'] ) )
+		|| ( isset( $progress['post_issues_yield'] ) && ! is_bool( $progress['post_issues_yield'] ) ) ) {
 		return false;
 	}
 	if ( isset( $progress['pending_delete'] ) ) {
 		$pending = $progress['pending_delete'];
-		if ( 'proxies' !== $progress['phase'] || ! is_array( $pending ) || ! isset( $pending['post_id'], $pending['source']['term_taxonomy_id'] )
+		if ( ! is_array( $pending ) || ( 'proxies' !== $progress['phase'] && true !== ( $pending['incremental'] ?? false ) )
+			|| ! isset( $pending['post_id'], $pending['source']['term_taxonomy_id'] )
 			|| ! is_int( $pending['post_id'] ) || $pending['post_id'] <= 0
 			|| ! is_int( $pending['source']['term_taxonomy_id'] )
 			|| ! ai4seo_is_valid_taxonomy_proxy_source( $pending['source'], $pending['source']['term_taxonomy_id'] ) ) {
@@ -323,9 +351,12 @@ function ai4seo_save_taxonomy_proxy_sync_progress( array &$progress, array &$sna
  *
  * @param int    $term_taxonomy_id Immutable source key.
  * @param string $expected_taxonomy Stored taxonomy, when reconciling an existing proxy.
+ * @param array  $previous Stored identity when the inventory may apply a confirmed attribute rename.
+ * @param array  $deletion Confirmed identity from the WordPress deletion hook.
+ * @param int    $proxy_id Proxy under reconciliation or deletion recovery.
  * @return array|WP_Error State plus managed source fields when the term exists.
  */
-function ai4seo_get_taxonomy_proxy_source_state( int $term_taxonomy_id, string $expected_taxonomy = '' ) {
+function ai4seo_get_taxonomy_proxy_source_state( int $term_taxonomy_id, string $expected_taxonomy = '', array $previous = array(), array $deletion = array(), int $proxy_id = 0 ) {
 	global $wpdb;
 
 	if ( $term_taxonomy_id <= 0 ) {
@@ -347,8 +378,40 @@ function ai4seo_get_taxonomy_proxy_source_state( int $term_taxonomy_id, string $
 		return $rows;
 	}
 	$taxonomy = $rows ? $rows[0]['taxonomy'] : $expected_taxonomy;
-	if ( '' !== $expected_taxonomy && $taxonomy !== $expected_taxonomy ) {
+	if ( '' !== $expected_taxonomy && $taxonomy !== $expected_taxonomy
+		&& ! ai4seo_is_confirmed_attribute_rename( $previous, $taxonomy, (int) $rows[0]['term_id'], $term_taxonomy_id ) ) {
 		return new WP_Error( 'taxonomy_source_identity_changed' );
+	}
+	if ( ! $rows && $deletion ) {
+		$owner    = $deletion['attribute_id'] ?? null;
+		$captured = $deletion['taxonomy'] ?? null;
+		$taxonomy = is_int( $owner ) && $owner > 0 && function_exists( 'wc_attribute_taxonomy_name_by_id' ) ? wc_attribute_taxonomy_name_by_id( $owner ) : '';
+		// An in-flight worker can finish updating the same proxy after the term deletion hook.
+		if ( isset( $deletion['proxy_id'] ) ) {
+			$pinned  = $deletion['proxy_taxonomy'] ?? null;
+			$path    = $deletion['rename_path'] ?? array();
+			$on_path = is_array( $path ) && ( $path[0] ?? null ) === $pinned && end( $path ) === $captured && in_array( $expected_taxonomy, $path, true );
+			$matches = $proxy_id > 0 && $deletion['proxy_id'] === $proxy_id && is_string( $pinned ) && is_int( $owner );
+			if ( $matches && ! $on_path && $pinned !== $expected_taxonomy && $captured !== $expected_taxonomy ) {
+				// Older deletion records can recover the same owner's names from its surviving transitions.
+				$aliases = $deletion['rename_aliases'] ?? ( $taxonomy ? ai4seo_attribute_names_reaching( $owner, $taxonomy ) : array() );
+				$matches = ( is_array( $aliases ) && in_array( $captured, $aliases, true ) && in_array( $pinned, $aliases, true ) && in_array( $expected_taxonomy, $aliases, true ) )
+					|| ( ai4seo_attribute_rename_reaches( $owner, $pinned, $expected_taxonomy ) && ai4seo_attribute_rename_reaches( $owner, $expected_taxonomy, $taxonomy ) );
+			}
+		} else {
+			$matches = is_int( $owner ) && is_string( $captured ) && ai4seo_attribute_rename_reaches( $owner, $expected_taxonomy, $captured )
+				&& ai4seo_attribute_rename_reaches( $owner, $captured, $taxonomy );
+		}
+		if ( ! is_string( $captured ) || ( $deletion['term_taxonomy_id'] ?? null ) !== $term_taxonomy_id
+			|| ( $previous['term_taxonomy_id'] ?? null ) !== $term_taxonomy_id || ( $previous['term_id'] ?? 0 ) !== ( $deletion['term_id'] ?? null )
+			|| ! isset( $taxonomies[ $taxonomy ] ) || ! function_exists( 'wc_attribute_taxonomy_id_by_name' )
+			|| (int) wc_attribute_taxonomy_id_by_name( $taxonomy ) !== $owner
+			|| ! $matches ) {
+			return array(
+				'state'  => 'inactive',
+				'reason' => 'attribute_deletion_unconfirmed',
+			);
+		}
 	}
 	$available = isset( $taxonomies[ $taxonomy ] );
 	$reason    = taxonomy_exists( $taxonomy ) ? 'archive_disabled' : 'taxonomy_unregistered';
@@ -965,11 +1028,16 @@ function ai4seo_upsert_taxonomy_proxy( array $state ) {
 	if ( is_wp_error( $post ) ) {
 		return $post;
 	}
-	if ( $post && null !== $post['source'] && ( $post['source']['taxonomy'] !== $source['taxonomy'] || $post['source']['term_id'] !== $source['term_id'] ) ) {
+	if ( $post && null !== $post['source'] && ( $post['source']['term_id'] !== $source['term_id'] || ( $post['source']['taxonomy'] !== $source['taxonomy']
+		&& ! ai4seo_is_confirmed_attribute_rename( $post['source'], $source['taxonomy'], $source['term_id'], $source['term_taxonomy_id'] ) ) ) ) {
 		return new WP_Error( 'taxonomy_proxy_identity_changed' );
 	}
 	if ( ! ai4seo_is_database_advisory_lock_owned_by_current_connection( ai4seo_get_taxonomy_proxy_sync_lock_name() ) ) {
 		return new WP_Error( 'taxonomy_lock_lost' );
+	}
+	if ( ! empty( $post['source'] ) && $post['source']['archive_url'] !== $source['archive_url'] && is_taxonomy_hierarchical( $source['taxonomy'] )
+		&& ! ai4seo_queue_taxonomy_change( 'children', $source['taxonomy'], $source['term_id'] ) ) {
+		return new WP_Error( 'taxonomy_descendants_not_recorded' );
 	}
 	if ( ! $post || $post['post_title'] !== $state['post_title'] || $post['post_content'] !== $state['post_content'] || 'publish' !== $post['post_status'] ) {
 		$output_changed = $post && ( $post['post_title'] !== $state['post_title'] || 'publish' !== $post['post_status'] );
@@ -1020,34 +1088,69 @@ function ai4seo_prepare_taxonomy_proxy_post_fields( array $state ): array {
 }
 
 /**
- * Recheck a bounded page of term-only diagnostics, including sources no longer present in the inventory.
+ * Read the next bounded page of persisted diagnostics in one entity namespace.
  *
- * @param array $progress Existing inventory checkpoint; old versions have no issue cursor.
- * @return bool Whether every observed absence was confirmed and recorded.
+ * @param string $entity Diagnostic entity.
+ * @param int    $after Last reviewed ID.
+ * @param int    $limit Remaining packet capacity.
+ * @param string $after_name Last reviewed option name including malformed diagnostics.
  */
-function ai4seo_recheck_term_analysis_issues( array &$progress ): bool {
+function ai4seo_read_taxonomy_diagnostic_page( string $entity, int $after, int $limit, string $after_name = '' ): ?array {
 	global $wpdb;
-	$prefix = AI4SEO_ANALYSIS_ISSUE_OPTION_PREFIX . 'term_taxonomy_';
+	$prefix = AI4SEO_ANALYSIS_ISSUE_OPTION_PREFIX . $entity . '_';
 	// phpcs:ignore WordPress.DB.DirectDatabaseQuery -- Bounded sparse diagnostics traverse the existing option-name index.
-	$names = $wpdb->get_col( $wpdb->prepare( "SELECT option_name FROM {$wpdb->options} WHERE option_name LIKE %s AND option_name > %s ORDER BY option_name LIMIT 50", $wpdb->esc_like( $prefix ) . '%', $prefix . sprintf( '%020d', $progress['issue_cursor'] ?? 0 ) ) );
+	$names = $wpdb->get_col(
+		$wpdb->prepare(
+			"SELECT option_name FROM {$wpdb->options} WHERE option_name LIKE %s AND option_name > %s ORDER BY option_name LIMIT %d",
+			$wpdb->esc_like( $prefix ) . '%',
+			'' !== $after_name ? $after_name : $prefix . sprintf( '%020d', $after ),
+			$limit
+		)
+	);
 	if ( $wpdb->last_error || ! is_array( $names ) ) {
+		return null;
+	}
+	return $names ? ai4seo_get_raw_option_snapshots( $names ) : array();
+}
+
+/**
+ * Retain malformed diagnostic bytes and identify them without blocking unrelated source work.
+ *
+ * @param array $snapshot Successfully read option snapshot.
+ */
+function ai4seo_is_malformed_taxonomy_diagnostic( array $snapshot ): bool {
+	if ( ! $snapshot['exists'] || ai4seo_is_valid_analysis_issue( $snapshot['value'], $snapshot['option_name'] ) ) {
 		return false;
 	}
-	if ( ! $names ) {
-		$progress['issue_cursor'] = 0;
-		return true;
-	}
-	$snapshots = ai4seo_get_raw_option_snapshots( $names );
+	ai4seo_debug_message( 852107609, 'Invalid analysis diagnostic retained: ' . $snapshot['option_name'], true );
+	return true;
+}
+
+/**
+ * Recheck term diagnostics, including sources no longer present in the inventory.
+ *
+ * @param array $progress Inventory checkpoint.
+ * @param int   $processed Records charged to the shared processing budget.
+ * @param float $deadline Latest time to begin another diagnostic.
+ */
+function ai4seo_recheck_term_analysis_issues( array &$progress, int &$processed = 0, float $deadline = INF ): bool {
+	$snapshots = ai4seo_read_taxonomy_diagnostic_page( 'term_taxonomy', $progress['issue_cursor'] ?? 0, 3, $progress['term_issue_after'] ?? '' );
 	if ( null === $snapshots ) {
 		return false;
 	}
-	foreach ( $names as $name ) {
-		$snapshot = $snapshots[ $name ];
-		if ( ! $snapshot['exists'] ) {
-			continue;
+	if ( ! $snapshots ) {
+		unset( $progress['term_issue_after'] );
+		$progress['issue_cursor'] = 0;
+		return true;
+	}
+	foreach ( $snapshots as $name => $snapshot ) {
+		if ( microtime( true ) >= $deadline ) {
+			return true;
 		}
-		if ( ! ai4seo_is_valid_analysis_issue( $snapshot['value'], $name ) ) {
-			return false;
+		++$processed;
+		if ( ! $snapshot['exists'] || ai4seo_is_malformed_taxonomy_diagnostic( $snapshot ) ) {
+			$progress['term_issue_after'] = $name;
+			continue;
 		}
 		$id    = $snapshot['value']['id'];
 		$state = ai4seo_get_taxonomy_proxy_source_state( $id );
@@ -1061,12 +1164,91 @@ function ai4seo_recheck_term_analysis_issues( array &$progress ): bool {
 				return false;
 			}
 		}
-		$progress['issue_cursor'] = $id;
-	}
-	if ( count( $names ) < 50 ) {
-		$progress['issue_cursor'] = 0;
+		$progress['issue_cursor']     = $id;
+		$progress['term_issue_after'] = $name;
 	}
 	return true;
+}
+
+
+/**
+ * Use spare audit capacity to retire old diagnostics left behind by already deleted proxies.
+ *
+ * @param array $progress Inventory checkpoint.
+ * @param int   $remaining Remaining record budget.
+ * @param float $deadline Shared audit deadline.
+ */
+function ai4seo_recheck_deleted_proxy_issues( array &$progress, int &$remaining, float $deadline ): bool {
+	$progress['post_issues_pending'] = true;
+	if ( $remaining < 1 || microtime( true ) >= $deadline ) {
+		$progress['post_issues_yield'] = true;
+		return true;
+	}
+	$limit  = min( 3, $remaining );
+	$resume = $progress['post_issue_resume'] ?? '';
+	$page   = '' !== $resume ? ai4seo_get_raw_option_snapshots( array( $resume ) )
+		: ai4seo_read_taxonomy_diagnostic_page( 'post', $progress['post_issue_cursor'] ?? 0, $limit + 1, $progress['post_issue_after'] ?? '' );
+	if ( null === $page ) {
+		return false;
+	}
+	foreach ( array_slice( $page, 0, $limit, true ) as $name => $observed ) {
+		if ( '' === $resume && microtime( true ) >= $deadline ) {
+			$progress['post_issue_resume'] = $name;
+			$progress['post_issues_yield'] = true;
+			return true;
+		}
+		--$remaining;
+		if ( ! $observed['exists'] || ai4seo_is_malformed_taxonomy_diagnostic( $observed ) ) {
+			$progress['post_issue_after'] = $name;
+			continue;
+		}
+		$id = $observed['value']['id'];
+		if ( ( $progress['pending_delete']['post_id'] ?? 0 ) !== $id && ai4seo_has_taxonomy_sync_issue( $observed ) ) {
+			$posts = ai4seo_query_taxonomy_proxy_inventory(
+				'SELECT ID FROM {{posts}} WHERE ID = {{id}}',
+				array(
+					'posts' => ai4seo_database_identifier_binding( 'table.posts' ),
+					'id'    => ai4seo_database_scalar_binding( '%d', $id ),
+				)
+			);
+			if ( is_wp_error( $posts ) ) {
+				return false;
+			}
+			if ( ! $posts ) {
+				$observed['value']['reasons'] = wp_list_filter( $observed['value']['reasons'], array( 'stage' => 'taxonomy_sync' ) );
+				if ( ! ai4seo_finish_taxonomy_change_issues( array( $observed ), $id ) ) {
+					return false;
+				}
+			}
+		}
+		$progress['post_issue_cursor'] = $id;
+		$progress['post_issue_after']  = $name;
+	}
+	unset( $progress['post_issue_resume'] );
+	if ( '' === $resume && count( $page ) <= $limit ) {
+		unset( $progress['post_issue_after'] );
+		$progress['post_issue_cursor']   = 0;
+		$progress['post_issues_pending'] = false;
+	}
+	return true;
+}
+
+
+/**
+ * Check the current post type of a previously scanned inventory key.
+ *
+ * @param int $post_id Scanned post ID.
+ * @return array|WP_Error Empty when the post left the inventory.
+ */
+function ai4seo_read_taxonomy_inventory_member( int $post_id ) {
+	return ai4seo_query_taxonomy_proxy_inventory(
+		'SELECT ID FROM {{posts}} WHERE ID = {{id}} AND post_type = {{post_type}} LIMIT 1',
+		array(
+			'posts'     => ai4seo_database_identifier_binding( 'table.posts' ),
+			'id'        => ai4seo_database_scalar_binding( '%d', $post_id ),
+			'post_type' => ai4seo_database_scalar_binding( '%s', AI4SEO_TAXONOMY_PROXY_POST_TYPE ),
+		)
+	);
 }
 
 
@@ -1087,8 +1269,10 @@ function ai4seo_get_taxonomy_proxy_by_id( int $post_id ) {
 	if ( is_wp_error( $rows ) || ! $rows ) {
 		return $rows ? $rows : null;
 	}
-	if ( AI4SEO_TAXONOMY_PROXY_POST_TYPE !== $rows[0]['post_type']
-		|| ! preg_match( '/^ai4seo-taxonomy-([1-9][0-9]*)$/D', $rows[0]['post_name'], $matches ) ) {
+	if ( AI4SEO_TAXONOMY_PROXY_POST_TYPE !== $rows[0]['post_type'] ) {
+		return new WP_Error( 'taxonomy_proxy_key_invalid', '', array( 'left_inventory' => true ) );
+	}
+	if ( ! preg_match( '/^ai4seo-taxonomy-([1-9][0-9]*)$/D', $rows[0]['post_name'], $matches ) ) {
 		return new WP_Error( 'taxonomy_proxy_key_invalid' );
 	}
 	$post = ai4seo_read_taxonomy_proxy( (int) $matches[1] );
@@ -1102,18 +1286,20 @@ function ai4seo_get_taxonomy_proxy_by_id( int $post_id ) {
 /**
  * Reconcile one retained proxy, including disabled providers and interrupted inserts.
  *
- * @param int   $post_id Scanned ID.
- * @param array $progress Confirmed work and optional deletion journal.
- * @param array $snapshot Expected raw checkpoint.
+ * @param int        $post_id Scanned ID.
+ * @param array      $progress Confirmed work and optional deletion journal.
+ * @param array      $snapshot Expected raw checkpoint.
+ * @param array|null $post Already verified proxy, when supplied by the change worker.
+ * @param array      $deletion Confirmed WooCommerce deletion identity.
  * @return true|int|WP_Error
  */
-function ai4seo_reconcile_taxonomy_proxy( int $post_id, array &$progress, array &$snapshot ) {
-	$post = ai4seo_get_taxonomy_proxy_by_id( $post_id );
+function ai4seo_reconcile_taxonomy_proxy( int $post_id, array &$progress, array &$snapshot, ?array $post = null, array $deletion = array() ) {
+	$post = $post ?? ai4seo_get_taxonomy_proxy_by_id( $post_id );
 	if ( is_wp_error( $post ) || null === $post ) {
 		return null === $post ? true : $post;
 	}
 	$id    = (int) substr( $post['post_name'], strlen( 'ai4seo-taxonomy-' ) );
-	$state = ai4seo_get_taxonomy_proxy_source_state( $id, $post['source']['taxonomy'] ?? '' );
+	$state = ai4seo_get_taxonomy_proxy_source_state( $id, $post['source']['taxonomy'] ?? '', $post['source'] ?? array(), $deletion, $post_id );
 	if ( is_wp_error( $state ) ) {
 		return $state;
 	}
@@ -1124,9 +1310,12 @@ function ai4seo_reconcile_taxonomy_proxy( int $post_id, array &$progress, array 
 		return ai4seo_upsert_taxonomy_proxy( $state );
 	}
 	if ( 'deleted' === $state['state'] ) {
-		return ai4seo_delete_taxonomy_proxy( $post_id, $progress, $snapshot );
+		return ai4seo_delete_taxonomy_proxy( $post_id, $progress, $snapshot, $deletion );
 	}
 	$source = $post['source'] ?? ( $state['source'] ?? null );
+	if ( isset( $state['source'] ) && $source['taxonomy'] !== $state['source']['taxonomy'] ) {
+		$source = $state['source'];
+	}
 	if ( null === $source ) {
 		return new WP_Error( 'taxonomy_proxy_source_unknown' );
 	}
@@ -1136,7 +1325,9 @@ function ai4seo_reconcile_taxonomy_proxy( int $post_id, array &$progress, array 
 	if ( is_wp_error( $retired ) ) {
 		return $retired;
 	}
-	return ai4seo_store_taxonomy_proxy_source( $post, $source );
+	$stored = ai4seo_store_taxonomy_proxy_source( $post, $source );
+	// Keep the delete event for a later retry while its attribute provider cannot confirm absence.
+	return $deletion && ! is_wp_error( $stored ) ? new WP_Error( 'taxonomy_deletion_not_confirmed' ) : $stored;
 }
 
 
@@ -1198,9 +1389,10 @@ function ai4seo_retire_taxonomy_proxy_queue_state( int $post_id, bool $deleted =
  * @param int   $post_id Managed proxy ID.
  * @param array $progress Confirmed work and durable deletion identity.
  * @param array $snapshot Expected raw checkpoint.
+ * @param array $deletion Confirmed WooCommerce deletion identity.
  * @return true|WP_Error
  */
-function ai4seo_delete_taxonomy_proxy( int $post_id, array &$progress, array &$snapshot ) {
+function ai4seo_delete_taxonomy_proxy( int $post_id, array &$progress, array &$snapshot, array $deletion = array() ) {
 	$post = ai4seo_get_taxonomy_proxy_by_id( $post_id );
 	if ( is_wp_error( $post ) ) {
 		return $post;
@@ -1225,7 +1417,8 @@ function ai4seo_delete_taxonomy_proxy( int $post_id, array &$progress, array &$s
 		|| ( null !== $post['source'] && $post['source'] !== $source ) ) ) {
 		return new WP_Error( 'taxonomy_pending_deletion_conflict' );
 	}
-	$state = ai4seo_get_taxonomy_proxy_source_state( $source['term_taxonomy_id'], $source['taxonomy'] );
+	$deletion = $pending['deletion'] ?? $deletion;
+	$state    = ai4seo_get_taxonomy_proxy_source_state( $source['term_taxonomy_id'], $source['taxonomy'], $source, $deletion, $post_id );
 	if ( is_wp_error( $state ) ) {
 		return $state;
 	}
@@ -1238,17 +1431,21 @@ function ai4seo_delete_taxonomy_proxy( int $post_id, array &$progress, array &$s
 				return $restored;
 			}
 			$progress['pending_delete'] = null;
-			return ai4seo_reconcile_taxonomy_proxy( $post_id, $progress, $snapshot );
+			return ai4seo_reconcile_taxonomy_proxy( $post_id, $progress, $snapshot, null, $deletion );
 		}
 		return new WP_Error( 'taxonomy_deletion_not_confirmed' );
 	}
 	if ( null === $pending ) {
 		// WordPress deletes meta before the post row. Retain identity across failure at either boundary.
 		$progress['pending_delete'] = array(
-			'post_id' => $post_id,
-			'source'  => $source,
+			'post_id'     => $post_id,
+			'source'      => $source,
+			'incremental' => 'proxies' !== $progress['phase'],
 		);
-		$saved                      = ai4seo_save_taxonomy_proxy_sync_progress( $progress, $snapshot );
+		if ( $deletion ) {
+			$progress['pending_delete']['deletion'] = $deletion;
+		}
+		$saved = ai4seo_save_taxonomy_proxy_sync_progress( $progress, $snapshot );
 		if ( is_wp_error( $saved ) ) {
 			return $saved;
 		}

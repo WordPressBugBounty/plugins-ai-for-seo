@@ -883,7 +883,7 @@ echo "<div class='" . esc_attr( $ai4seo_help_sections['getting-started']['conten
 	$ai4seo_this_accordion_content .= "<img src='" . esc_url( ai4seo_get_assets_images_url( 'faq-screenshots/screenshot-seo-autopilot-1.jpg' ) ) . "' class='ai4seo-help-screenshot' />";
 
 	// Second step: Settings of the SEO Autopilot.
-	$ai4seo_this_accordion_content .= '<p><b>2.</b> ' . esc_html__( 'Within the “Set up SEO Autopilot” modal, you can adjust various settings to fit your needs. Once everything is set up to your liking, click “Update SEO Autopilot” at the bottom of the modal to save your settings.', 'ai-for-seo' ) . '</p>';
+	$ai4seo_this_accordion_content .= '<p><b>2.</b> ' . __( 'Choose your settings, then click <strong>Start SEO Autopilot</strong> to turn it on. If SEO Autopilot is already enabled, click <strong>Update SEO Autopilot</strong> to save your changes.', 'ai-for-seo' ) . '</p>';
 	$ai4seo_this_accordion_content .= "<img src='" . esc_url( ai4seo_get_assets_images_url( 'faq-screenshots/screenshot-seo-autopilot-2.jpg' ) ) . "' class='ai4seo-help-screenshot' />";
 
 	// Third step: Settings of the SEO Autopilot.
@@ -1404,7 +1404,7 @@ foreach ( $ai4seo_credits_packs as $ai4seo_this_payg_stripe_price_id => $ai4seo_
 		$ai4seo_this_accordion_content = sprintf( esc_html__( 'Yes. Open %s > Settings and use the "Active Categories (taxonomy terms)" checkboxes in the Metadata section. Uncheck any categories you want to exclude. Their existing metadata stays untouched. By default, entries remain included as long as they still have at least one active category assigned, and you can enable the stricter option (advanced setting) to exclude an entry as soon as one disabled category is assigned.', 'ai-for-seo' ), esc_html( AI4SEO_PLUGIN_NAME ) );
 		ai4seo_echo_wp_kses( ai4seo_get_accordion_element( esc_html__( 'Can I include or exclude posts, products, or other content by category or taxonomy term?', 'ai-for-seo' ), $ai4seo_this_accordion_content, 4 ) );
 
-		$ai4seo_this_accordion_content = __( 'Yes, the plugin supports multi-language websites and WPML. For media attributes, the Automatic language setting analyzes the image usage context first. If the context is unavailable or unclear, it falls back to the WPML language when available, then to the system language.', 'ai-for-seo' );
+		$ai4seo_this_accordion_content = __( 'Yes. The plugin supports multilingual websites and WPML. For media attributes, the Automatic language setting analyzes image usage context first. If the context is unavailable or unclear, it falls back to the WPML language when available, then to the system language. When you translate a post with WPML, its saved SOOZ SEO fields appear individually in the translation job and can be translated manually or automatically.', 'ai-for-seo' );
 		/* translators: %s: plugin name */
 		ai4seo_echo_wp_kses( ai4seo_get_accordion_element( sprintf( esc_html__( 'Does %s support WPML and multilingual websites?', 'ai-for-seo' ), esc_html( AI4SEO_PLUGIN_NAME ) ), $ai4seo_this_accordion_content, 4 ) );
 

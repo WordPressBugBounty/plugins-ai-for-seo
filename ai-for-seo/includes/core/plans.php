@@ -68,16 +68,27 @@ function ai4seo_normalize_plan_identifier( $plan ): string {
 
 
 /**
- * Function to retrieve the given plans amount of credits
+ * Resolve a plan identifier or alias, falling back to the free plan.
  *
- * @param mixed $plan The plan value.
- * @return int
+ * @param mixed $plan Plan identifier or plan name.
+ * @return array Plan name and credit allowance.
  */
-function ai4seo_get_plan_credits( $plan ): int {
+function ai4seo_get_plan_record( $plan ): array {
 	$available_plans = ai4seo_get_available_plans();
 	$plan            = ai4seo_normalize_plan_identifier( $plan );
 
-	return $available_plans[ $plan ]['credits'] ?? $available_plans['free']['credits'];
+	return $available_plans[ $plan ] ?? $available_plans['free'];
+}
+
+
+/**
+ * Return the credit allowance for the given plan.
+ *
+ * @param mixed $plan Plan identifier or plan name.
+ * @return int Credit allowance.
+ */
+function ai4seo_get_plan_credits( $plan ): int {
+	return ai4seo_get_plan_record( $plan )['credits'];
 }
 
 
@@ -88,10 +99,7 @@ function ai4seo_get_plan_credits( $plan ): int {
  * @return string
  */
 function ai4seo_get_plan_name( $plan ): string {
-	$available_plans = ai4seo_get_available_plans();
-	$plan            = ai4seo_normalize_plan_identifier( $plan );
-
-	return $available_plans[ $plan ]['name'] ?? $available_plans['free']['name'];
+	return ai4seo_get_plan_record( $plan )['name'];
 }
 
 

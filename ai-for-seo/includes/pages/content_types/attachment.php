@@ -37,6 +37,7 @@ $ai4seo_list_coverage_issues = array();
 
 global $wpdb;
 $ai4seo_allowed_attachment_mime_types = ai4seo_get_allowed_attachment_mime_types();
+$ai4seo_waiting_attachment_mime_types = ai4seo_get_enabled_attachment_mime_types();
 
 // Treat an explicitly provided ID list as an additional media-table filter for modal reuse.
 if ( isset( $ai4seo_attachment_post_ids_filter ) ) {
@@ -216,6 +217,7 @@ if ( ai4seo_uses_post_state_tables() || ( ! $ai4seo_attachment_post_ids_filter_i
 			'scoped_post_ids'                            => $ai4seo_attachment_post_ids_filter_is_active ? $ai4seo_attachment_post_ids_filter : null,
 			'post_status'                                => array( 'publish', 'future', 'inherit' ),
 			'post_mime_types'                            => (array) $ai4seo_allowed_attachment_mime_types,
+			'waiting_mime_types'                         => $ai4seo_waiting_attachment_mime_types,
 			'author_not_in'                              => $ai4seo_disabled_attachment_post_author_ids,
 			'disabled_wpml_language_codes'               => $ai4seo_disabled_attachment_attributes_wpml_language_codes,
 			'filter_status'                              => $ai4seo_filter_status,
@@ -322,6 +324,9 @@ if ( ! empty( $ai4seo_content_type_list_result['is_optimized'] ) ) {
 			'new_or_existing_filter'                     => $ai4seo_bulk_generation_new_or_existing_filter,
 			'new_or_existing_filter_reference_timestamp' => $ai4seo_bulk_generation_new_or_existing_filter_reference_timestamp,
 			'hidden_ids'                                 => $ai4seo_hidden_attachment_attributes_post_ids,
+			'waiting_mime_types'                         => $ai4seo_waiting_attachment_mime_types,
+			'post_types'                                 => $ai4seo_post_types,
+			'post_status'                                => $ai4seo_posts_query_arguments['post_status'],
 			'auto_queue_disallowed_ids'                  => $ai4seo_auto_queue_disallowed_attachment_attributes_post_ids,
 		)
 	);
@@ -831,7 +836,7 @@ foreach ( $ai4seo_all_attachment_posts as $ai4seo_this_attachment ) {
 		&& ( $ai4seo_this_attachment_attributes_is_not_finished || ( ! $ai4seo_this_attachment_post_is_generated && $ai4seo_do_generate_attachment_attributes_for_fully_covered_entries ) );
 
 	if ( $ai4seo_can_attachment_post_get_auto_queued ) {
-		$ai4seo_can_attachment_post_get_auto_queued = in_array( (string) $ai4seo_this_mime_type, ai4seo_get_enabled_attachment_mime_types(), true );
+		$ai4seo_can_attachment_post_get_auto_queued = in_array( (string) $ai4seo_this_mime_type, $ai4seo_waiting_attachment_mime_types, true );
 	}
 	if ( $ai4seo_can_attachment_post_get_auto_queued ) {
 		if ( ! $ai4seo_account_readiness['credits_ready'] ) {

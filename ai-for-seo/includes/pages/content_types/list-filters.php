@@ -715,6 +715,21 @@ if ( ! function_exists( 'ai4seo_setup_content_type_filters' ) ) {
 	}
 }
 
+if ( ! function_exists( 'ai4seo_get_list_waiting_mime_types' ) ) {
+	/**
+	 * Resolve the generation formats for media lists. Other content has no MIME restriction.
+	 *
+	 * @param array $args List scope and optional precomputed generation formats.
+	 * @return array|null Effective MIME types, including an empty list when generation is disabled.
+	 */
+	function ai4seo_get_list_waiting_mime_types( array $args ): ?array {
+		if ( AI4SEO_BULK_GENERATION_QUEUE_CONTEXT_ATTACHMENT_ATTRIBUTES !== ai4seo_normalize_content_type_list_context( $args['content_context'] ?? '' ) ) {
+			return null;
+		}
+		return $args['waiting_mime_types'] ?? ai4seo_get_enabled_attachment_mime_types();
+	}
+}
+
 if ( ! function_exists( 'ai4seo_get_content_type_waiting_to_get_queued_post_ids' ) ) {
 	/**
 	 * Returns missing entry IDs that SEO Autopilot can still excavate into the Pending queue.
@@ -767,6 +782,17 @@ if ( ! function_exists( 'ai4seo_get_content_type_waiting_to_get_queued_post_ids'
 			)
 		);
 
+		if ( $waiting_to_get_queued_post_ids && isset( $args['waiting_mime_types'] ) ) {
+			// The inventory includes disabled formats. Narrow only the remaining queue candidates.
+			$waiting_to_get_queued_post_ids = $args['waiting_mime_types'] ? ai4seo_validate_content_type_post_ids_for_list(
+				$waiting_to_get_queued_post_ids,
+				$args['post_types'],
+				$args['post_status'],
+				array(),
+				'',
+				$args['waiting_mime_types']
+			) : array();
+		}
 		if ( ! $waiting_to_get_queued_post_ids ) {
 			return array();
 		}
@@ -1899,6 +1925,9 @@ if ( ! function_exists( 'ai4seo_get_content_type_exact_status_counts_from_option
 							'new_or_existing_filter'       => sanitize_key( (string) ( $args['new_or_existing_filter'] ?? 'both' ) ),
 							'new_or_existing_filter_reference_timestamp' => (int) ( $args['new_or_existing_filter_reference_timestamp'] ?? 0 ),
 							'hidden_ids'                   => $hidden_ids,
+							'waiting_mime_types'           => ai4seo_get_list_waiting_mime_types( $args ),
+							'post_types'                   => $post_types,
+							'post_status'                  => $post_statuses,
 							'auto_queue_disallowed_ids'    => ai4seo_get_content_type_status_ids( $content_context, 'auto_queue_disallowed' ),
 						)
 					)
@@ -1947,6 +1976,7 @@ if ( ! function_exists( 'ai4seo_resolve_optimized_content_type_list' ) ) {
 	 * @return array Resolver result. `is_optimized` false means caller should use legacy exact path.
 	 */
 	function ai4seo_resolve_optimized_content_type_list( array $args ): array {
+		$args['waiting_mime_types'] = ai4seo_get_list_waiting_mime_types( $args );
 		if ( ai4seo_uses_post_state_tables() ) {
 			return ai4seo_resolve_indexed_content_type_list( $args );
 		}
@@ -2038,6 +2068,7 @@ if ( ! function_exists( 'ai4seo_resolve_optimized_content_type_list' ) ) {
 					'post_mime_types'              => $post_mime_types,
 					'author_not_in'                => $author_not_in,
 					'filter_language'              => $filter_language,
+					'waiting_mime_types'           => $args['waiting_mime_types'],
 					'disabled_taxonomy_terms'      => $disabled_taxonomy_terms,
 					'disabled_wpml_language_codes' => $disabled_wpml_language_codes,
 					'filter_status'                => $filter_status,
@@ -2125,6 +2156,9 @@ if ( ! function_exists( 'ai4seo_resolve_optimized_content_type_list' ) ) {
 						'new_or_existing_filter'       => $new_or_existing_filter,
 						'new_or_existing_filter_reference_timestamp' => $new_or_existing_filter_reference_timestamp,
 						'hidden_ids'                   => $validated_hidden_ids,
+						'waiting_mime_types'           => $args['waiting_mime_types'],
+						'post_types'                   => $post_types,
+						'post_status'                  => $post_statuses,
 						'auto_queue_disallowed_ids'    => ai4seo_get_content_type_status_ids( $content_context, 'auto_queue_disallowed' ),
 					)
 				);
@@ -2168,6 +2202,7 @@ if ( ! function_exists( 'ai4seo_resolve_optimized_content_type_list' ) ) {
 					'filter_text'                  => $filter_text,
 					'status_options'               => $status_options,
 					'all_count'                    => $base_all_count,
+					'waiting_mime_types'           => $args['waiting_mime_types'],
 					'hidden_ids'                   => $validated_hidden_ids,
 					'hidden_ids_are_validated'     => true,
 					'is_bulk_generation_activated' => $is_bulk_generation_activated,
@@ -2260,6 +2295,7 @@ if ( ! function_exists( 'ai4seo_get_content_type_status_filter_hydration_result'
 	 * @return array AJAX response data.
 	 */
 	function ai4seo_get_content_type_status_filter_hydration_result( array $args ): array {
+		$args['waiting_mime_types'] = ai4seo_get_list_waiting_mime_types( $args );
 		// Normalize the same list scope that the initial page resolver used, then validate it before counting.
 		$content_context                            = ai4seo_normalize_content_type_list_context( (string) ( $args['content_context'] ?? AI4SEO_BULK_GENERATION_QUEUE_CONTEXT_METADATA ) );
 		$status_snapshot                            = ai4seo_read_content_type_status_snapshot( $content_context );
@@ -2320,6 +2356,7 @@ if ( ! function_exists( 'ai4seo_get_content_type_status_filter_hydration_result'
 					'disabled_wpml_language_codes' => $disabled_wpml_language_codes,
 					'filter_text'                  => $filter_text,
 					'filter_status'                => $filter_status,
+					'waiting_mime_types'           => $args['waiting_mime_types'],
 					'orderby'                      => $orderby,
 					'order'                        => $order,
 					'status_options'               => array_keys( $status_options ),
@@ -2361,6 +2398,7 @@ if ( ! function_exists( 'ai4seo_get_content_type_status_filter_hydration_result'
 					'disabled_wpml_language_codes' => $disabled_wpml_language_codes,
 					'filter_text'                  => $filter_text,
 					'status_options'               => $status_options,
+					'waiting_mime_types'           => $args['waiting_mime_types'],
 					'all_count'                    => $base_all_count,
 					'hidden_ids'                   => $validated_hidden_ids,
 					'hidden_ids_are_validated'     => true,

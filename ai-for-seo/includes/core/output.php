@@ -1477,6 +1477,9 @@ function ai4seo_render_analysis_issues_page( int $page = 1 ): string {
 		$html .= '<li>' . ( is_string( $link ) && $link ? '<a href="' . esc_url( $link ) . '">' . esc_html( $label ) . '</a>' : esc_html( $label ) )
 			. ': ' . implode( '; ', array_unique( $reasons ) ) . '</li>';
 	}
+	foreach ( $issues['malformed'] as $name ) {
+		$html .= '<li><code>' . esc_html( $name ) . '</code> ' . esc_html__( 'Stored data could not be interpreted reliably.', 'ai-for-seo' ) . '</li>';
+	}
 	$html .= '</ul><div role="navigation" aria-label="' . esc_attr__( 'Affected entries pages', 'ai-for-seo' ) . '">';
 	$pages = (int) ceil( $issues['total'] / AI4SEO_ANALYSIS_ISSUE_PAGE_SIZE );
 	foreach ( array(
@@ -2541,7 +2544,7 @@ function ai4seo_get_prompt_slider_setting_stages( string $setting_name ): array 
 				),
 				array(
 					'value'       => '2',
-					'label'       => esc_html__( 'Careful', 'ai-for-seo' ),
+					'label'       => esc_html__( 'Strong support only', 'ai-for-seo' ),
 					'description' => esc_html__( 'Use context only with very strong visual support. Add surrounding/page terms only when the image clearly confirms them.', 'ai-for-seo' ),
 				),
 				array(
@@ -2572,7 +2575,7 @@ function ai4seo_get_prompt_slider_setting_stages( string $setting_name ): array 
 				),
 				array(
 					'value'       => '2',
-					'label'       => esc_html__( 'Careful', 'ai-for-seo' ),
+					'label'       => esc_html__( 'Strong support only', 'ai-for-seo' ),
 					'description' => esc_html__( 'Use filename details only with very strong support. Add names, brands, quantities, or product terms only when image/context evidence clearly confirms them.', 'ai-for-seo' ),
 				),
 				array(
@@ -2698,7 +2701,7 @@ function ai4seo_get_prompt_slider_setting_stages( string $setting_name ): array 
 				),
 				array(
 					'value'       => '2',
-					'label'       => esc_html__( 'Careful fit', 'ai-for-seo' ),
+					'label'       => esc_html__( 'Strong intent only', 'ai-for-seo' ),
 					'description' => esc_html__( 'Use benefit or CTA wording only with very strong page intent. Avoid direct commands unless conversion intent is unmistakable.', 'ai-for-seo' ),
 				),
 				array(
