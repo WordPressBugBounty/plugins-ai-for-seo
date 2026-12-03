@@ -15,6 +15,16 @@ function ai4seo_get_plugin_update_lock_name(): string {
 }
 
 /**
+ * Check the numeric version format used in installation history and update checkpoints.
+ *
+ * @param mixed $version Stored version.
+ * @return bool Whether the value contains two to four numeric components.
+ */
+function ai4seo_is_valid_plugin_update_version( $version ): bool {
+	return is_string( $version ) && 1 === preg_match( '/^[0-9]+(?:\.[0-9]+){1,3}$/D', $version );
+}
+
+/**
  * Inspect persisted installation history without converting unknown data into fresh-install defaults.
  *
  * @return array Classification, source version and exact environmental snapshot.
@@ -23,15 +33,21 @@ function ai4seo_inspect_plugin_update_origin(): array {
 	$snapshot = ai4seo_get_raw_option_snapshot( AI4SEO_ENVIRONMENTAL_VARIABLES_OPTION_NAME );
 	$result   = array(
 		'status'   => 'unknown',
+		'reason'   => '',
 		'source'   => '',
 		'snapshot' => $snapshot,
 	);
-	if ( null === $snapshot || ( $snapshot['exists'] && ! is_array( $snapshot['value'] ) ) ) {
+	if ( null === $snapshot ) {
+		$result['reason'] = 'history_read_failed';
+		return $result;
+	}
+	if ( $snapshot['exists'] && ! is_array( $snapshot['value'] ) ) {
+		$result['reason'] = 'history_invalid';
 		return $result;
 	}
 	$raw     = $snapshot['value'] ?? array();
 	$version = $raw[ AI4SEO_ENVIRONMENTAL_VARIABLE_LAST_KNOWN_PLUGIN_VERSION ] ?? null;
-	if ( is_string( $version ) && preg_match( '/^[0-9]+(?:\.[0-9]+){1,3}$/D', $version ) && '0.0.0' !== $version ) {
+	if ( ai4seo_is_valid_plugin_update_version( $version ) && '0.0.0' !== $version ) {
 		$result['status'] = version_compare( $version, AI4SEO_PLUGIN_VERSION_NUMBER, '>' ) ? 'newer' : 'known';
 		$result['source'] = $version;
 		return $result;
@@ -39,18 +55,29 @@ function ai4seo_inspect_plugin_update_origin(): array {
 	// Missing modern history may still belong to a public legacy installation.
 	$legacy = ai4seo_get_raw_option_snapshot( '_ai4seo_version' );
 	if ( null === $legacy ) {
+		$result['reason'] = 'history_read_failed';
 		return $result;
 	}
-	if ( $legacy['exists'] && is_string( $legacy['value'] ) && preg_match( '/^[0-9]+(?:\.[0-9]+){1,3}$/D', $legacy['value'] ) ) {
+	if ( $legacy['exists'] && '0.0.0' !== $legacy['value'] && ai4seo_is_valid_plugin_update_version( $legacy['value'] ) ) {
 		$result['source'] = $legacy['value'];
 		$result['status'] = version_compare( $result['source'], AI4SEO_PLUGIN_VERSION_NUMBER, '>' ) ? 'newer' : 'known';
 		return $result;
 	}
-	if ( null !== $version && '0.0.0' !== $version ) {
+	if ( ( array_key_exists( AI4SEO_ENVIRONMENTAL_VARIABLE_LAST_KNOWN_PLUGIN_VERSION, $raw ) && '0.0.0' !== $version )
+		|| ( $legacy['exists'] && '0.0.0' !== $legacy['value'] ) ) {
+		$result['reason'] = 'history_invalid';
 		return $result;
 	}
 	if ( 'pending' === ( $raw[ AI4SEO_ENVIRONMENTAL_VARIABLE_WELCOME_NOTIFICATION_STATE ] ?? null ) ) {
 		$result['status'] = 'fresh';
+		return $result;
+	}
+	// Check the interrupted release's evidence before target rollover and before reading large legacy collections.
+	// A checkpoint establishes prior use; every required migration still has to verify its own inputs.
+	$progress = ai4seo_read_plugin_update_progress();
+	$step     = $progress['steps']['history'] ?? array();
+	if ( 'completed' === ( $step['status'] ?? '' ) || 'history_unknown' === ( $step['reason'] ?? '' ) ) {
+		$result['status'] = 'recover';
 		return $result;
 	}
 	$names   = array_unique(
@@ -61,8 +88,17 @@ function ai4seo_inspect_plugin_update_origin(): array {
 		)
 	);
 	$history = ai4seo_get_raw_option_snapshots( array_values( $names ) );
-	if ( null !== $history && 'pending' === ai4seo_classify_welcome_install_context( $history ) ) {
+	if ( null === $history ) {
+		$result['reason'] = 'history_read_failed';
+	} elseif ( 'pending' === ai4seo_classify_welcome_install_context( $history ) ) {
 		$result['status'] = 'fresh';
+	} else {
+		$settings = ai4seo_decode_settings_snapshot( $history[ AI4SEO_SETTINGS_OPTION_NAME ] );
+		if ( is_array( $settings ) && array_key_exists( AI4SEO_SETTING_ENABLED_BULK_GENERATION_POST_TYPES, $settings ) ) {
+			$result['status'] = 'recover';
+		} else {
+			$result['reason'] = 'history_missing';
+		}
 	}
 	return $result;
 }
@@ -109,7 +145,9 @@ function ai4seo_read_plugin_update_progress( ?array &$snapshot = null ): ?array 
 		);
 	}
 	$value = $snapshot['value'];
-	if ( ! is_array( $value ) || 1 !== ( $value['version'] ?? null ) || ! is_string( $value['target'] ?? null ) || ! preg_match( '/^[0-9]+(?:\.[0-9]+){1,3}$/D', $value['target'] ) || ! is_array( $value['steps'] ?? null ) ) {
+	if ( ! is_array( $value ) || 1 !== ( $value['version'] ?? null )
+		|| ! ai4seo_is_valid_plugin_update_version( $value['target'] ?? null )
+		|| ! is_array( $value['steps'] ?? null ) ) {
 		return null;
 	}
 	foreach ( $value['steps'] as $key => $step ) {
@@ -204,10 +242,11 @@ function ai4seo_run_plugin_update_step( string $name, callable $callback, bool $
  *
  * @param array      $changes Required compatibility changes.
  * @param array|null $expected Optional planning snapshot; requires the update lock.
+ * @param array      $source_keys Legacy settings whose exact values determined the new choices.
  * @return bool Whether the exact patch is durable.
  */
-function ai4seo_patch_plugin_update_settings( array $changes, ?array $expected = null ): bool {
-	$result = ai4seo_patch_settings( $changes, $expected, true, null !== $expected ? ai4seo_get_plugin_update_lock_name() : '' );
+function ai4seo_patch_plugin_update_settings( array $changes, ?array $expected = null, array $source_keys = array() ): bool {
+	$result = ai4seo_patch_settings( $changes, $expected, true, null !== $expected ? ai4seo_get_plugin_update_lock_name() : '', $source_keys );
 	return 'saved' === $result['status'];
 }
 
@@ -243,9 +282,10 @@ function ai4seo_finish_legacy_cache_update_batch( array $result, ?array $previou
  *
  * @param array $changes Planned compatibility values.
  * @param array $source Settings observed while planning the group.
+ * @param array $source_keys Legacy inputs to recheck at publication.
  * @return bool Whether this independent group is durably applied.
  */
-function ai4seo_apply_plugin_update_setting_group( array $changes, array $source ): bool {
+function ai4seo_apply_plugin_update_setting_group( array $changes, array $source, array $source_keys = array() ): bool {
 	foreach ( $changes as $key => $value ) {
 		if ( array_key_exists( $key, $source ) ) {
 			$observed = ai4seo_normalize_boolean_setting_value( $key, $source[ $key ] );
@@ -265,7 +305,7 @@ function ai4seo_apply_plugin_update_setting_group( array $changes, array $source
 			return false;
 		}
 	}
-	return ai4seo_patch_plugin_update_settings( $changes, $current );
+	return ai4seo_patch_plugin_update_settings( $changes, $source_keys ? $source : $current, $source_keys );
 }
 
 /**
@@ -375,6 +415,159 @@ function ai4seo_migrate_plugin_update_account_data(): bool {
 }
 
 /**
+ * Convert pre-2.0 Autopilot preferences, preserving modern choices and validating ambiguous per-type defaults.
+ *
+ * @param array $settings Original settings overrides.
+ * @param bool  $recover Whether the previous release could not verify the site's version.
+ * @return array Existing settings_200 step outcome.
+ */
+function ai4seo_migrate_autopilot_update_preferences( array $settings, bool $recover ): array {
+	$changes = array();
+	$names   = array(
+		'enabled_automated_generations'               => AI4SEO_SETTING_ENABLED_BULK_GENERATION_POST_TYPES,
+		'automated_generation_order'                  => AI4SEO_SETTING_BULK_GENERATION_ORDER,
+		'automated_generation_new_or_existing_filter' => AI4SEO_SETTING_BULK_GENERATION_NEW_OR_EXISTING_FILTER,
+	);
+	foreach ( $names as $legacy => $destination ) {
+		if ( ! array_key_exists( $legacy, $settings ) || ( $recover && array_key_exists( $destination, $settings ) ) ) {
+			continue;
+		}
+		$values = $settings[ $legacy ];
+		if ( ! is_array( $values ) ) {
+			return ai4seo_plugin_update_step_result( 'blocked', $recover ? 'verify:' . $legacy : 'settings_unreadable' );
+		}
+		if ( AI4SEO_SETTING_ENABLED_BULK_GENERATION_POST_TYPES === $destination ) {
+			$types = array();
+			foreach ( $values as $type => $enabled ) {
+				$enabled = ai4seo_normalize_boolean_setting_value( AI4SEO_SETTING_ENABLE_EXTERNAL_METADATA_GENERATE_BUTTONS, $enabled );
+				if ( ! is_bool( $enabled ) ) {
+					return ai4seo_plugin_update_step_result( 'blocked', $recover ? 'verify:' . $legacy : 'settings_unreadable' );
+				}
+				if ( $enabled ) {
+					$types[] = $type;
+				}
+			}
+			if ( $types || $recover ) {
+				$changes[ $destination ] = $types;
+			}
+		} elseif ( $values ) {
+			$first = reset( $values );
+			foreach ( $values as $value ) {
+				if ( $recover && ( $first !== $value || ! ai4seo_validate_setting_value( $destination, $value ) ) ) {
+					return ai4seo_plugin_update_step_result( 'blocked', 'verify:' . $legacy );
+				}
+			}
+			if ( $first ) {
+				$changes[ $destination ] = $first;
+			}
+		}
+	}
+
+	$environment = ai4seo_get_raw_option_snapshot( AI4SEO_ENVIRONMENTAL_VARIABLES_OPTION_NAME );
+	if ( null === $environment || ( $environment['exists'] && ! is_array( $environment['value'] ) ) ) {
+		return ai4seo_plugin_update_step_result( 'failed', 'history_read_failed' );
+	}
+	$raw      = $environment['value'] ?? array();
+	$old_time = 'automated_generation_new_or_existing_filter_reference_times';
+	$new_time = AI4SEO_ENVIRONMENTAL_VARIABLE_BULK_GENERATION_NEW_OR_EXISTING_FILTER_REFERENCE_TIME;
+	$filter   = $changes[ AI4SEO_SETTING_BULK_GENERATION_NEW_OR_EXISTING_FILTER ] ?? $settings[ AI4SEO_SETTING_BULK_GENERATION_NEW_OR_EXISTING_FILTER ] ?? AI4SEO_DEFAULT_SETTINGS[ AI4SEO_SETTING_BULK_GENERATION_NEW_OR_EXISTING_FILTER ];
+	if ( array_key_exists( $old_time, $raw ) && ( ! $recover || ( 'both' !== $filter && ! array_key_exists( $new_time, $raw ) ) ) ) {
+		$times = $raw[ $old_time ];
+		if ( $recover && ! is_array( $times ) ) {
+			return ai4seo_plugin_update_step_result( 'blocked', 'verify:' . $old_time );
+		}
+		if ( is_array( $times ) && $times ) {
+			$first = reset( $times );
+			if ( $recover ) {
+				foreach ( $times as $time ) {
+					if ( $first !== $time || ! ai4seo_validate_environmental_variable_value( $new_time, $time ) ) {
+						return ai4seo_plugin_update_step_result( 'blocked', 'verify:' . $old_time );
+					}
+				}
+				$raw[ $new_time ] = $first;
+				if ( ! ai4seo_is_database_advisory_lock_owned_by_current_connection( ai4seo_get_plugin_update_lock_name() )
+					|| true !== ai4seo_compare_and_swap_option_snapshot( AI4SEO_ENVIRONMENTAL_VARIABLES_OPTION_NAME, $environment, $raw, false ) ) {
+					return ai4seo_plugin_update_step_result( 'failed', 'settings_not_committed' );
+				}
+				ai4seo_read_all_environmental_variables( false );
+			} elseif ( $first && ! ai4seo_update_environmental_variable( $new_time, $first ) ) {
+				return ai4seo_plugin_update_step_result( 'failed', 'step_failed' );
+			}
+		}
+	}
+	return ai4seo_apply_plugin_update_setting_group( $changes, $settings, array_keys( $names ) )
+		? ai4seo_plugin_update_step_result( 'completed' )
+		: ai4seo_plugin_update_step_result( 'blocked', 'settings_not_committed' );
+}
+
+/**
+ * Reconcile an established site's Autopilot sources without interpreting a missing version as a fresh install.
+ *
+ * @param string $context Queue being verified under the site's migration lock.
+ * @return array Durable result with a source-specific diagnostic.
+ */
+function ai4seo_verify_autopilot_update_data( string $context ): array {
+	$settings = ai4seo_inspect_settings();
+	if ( ! $settings['readable'] ) {
+		return ai4seo_plugin_update_step_result( 'failed', 'settings_unreadable' );
+	}
+	$is_media = AI4SEO_BULK_GENERATION_QUEUE_CONTEXT_ATTACHMENT_ATTRIBUTES === $context;
+	$keys     = array(
+		AI4SEO_SETTING_ENABLED_BULK_GENERATION_POST_TYPES,
+		AI4SEO_SETTING_ENABLED_BULK_GENERATION_TAXONOMIES,
+		AI4SEO_SETTING_BULK_GENERATION_ORDER,
+		AI4SEO_SETTING_BULK_GENERATION_NEW_OR_EXISTING_FILTER,
+		AI4SEO_SETTING_BULK_GENERATION_AUTO_QUEUE_ENTRIES,
+		$is_media ? AI4SEO_SETTING_ACTIVE_ATTACHMENT_ATTRIBUTES : AI4SEO_SETTING_ACTIVE_META_TAGS,
+		$is_media ? AI4SEO_SETTING_OVERWRITE_EXISTING_ATTACHMENT_ATTRIBUTES : AI4SEO_SETTING_OVERWRITE_EXISTING_METADATA,
+	);
+	if ( $is_media ) {
+		$keys[] = AI4SEO_SETTING_ENABLED_ATTACHMENT_FILE_TYPES;
+	}
+	foreach ( $keys as $key ) {
+		if ( isset( $settings['issues'][ $key ] ) ) {
+			return ai4seo_plugin_update_step_result( 'blocked', 'verify:' . $key );
+		}
+	}
+	$environment = ai4seo_get_raw_option_snapshot( AI4SEO_ENVIRONMENTAL_VARIABLES_OPTION_NAME );
+	if ( null === $environment || ( $environment['exists'] && ! is_array( $environment['value'] ) ) ) {
+		return ai4seo_plugin_update_step_result( 'failed', 'history_read_failed' );
+	}
+	$filter = ai4seo_get_bulk_generation_date_filter_state(
+		$settings['settings'][ AI4SEO_SETTING_BULK_GENERATION_NEW_OR_EXISTING_FILTER ],
+		$environment['value'][ AI4SEO_ENVIRONMENTAL_VARIABLE_BULK_GENERATION_NEW_OR_EXISTING_FILTER_REFERENCE_TIME ] ?? 0
+	);
+	if ( ! $filter['is_valid'] ) {
+		return ai4seo_plugin_update_step_result( 'blocked', 'verify:' . AI4SEO_ENVIRONMENTAL_VARIABLE_BULK_GENERATION_NEW_OR_EXISTING_FILTER_REFERENCE_TIME );
+	}
+	$destinations = ai4seo_get_bulk_generation_queue_options_by_context( $context );
+	$sources      = $is_media
+		? array( 'ai4seo_failed_to_fill_attributes_attachment_post_ids' => $destinations['failed'] )
+		: array(
+			'ai4seo_missing_seo_data_post_ids'        => $destinations['processing'],
+			'ai4seo_failed_to_fill_post_ids'          => $destinations['failed'],
+			'ai4seo_failed_to_fill_metadata_post_ids' => $destinations['failed'],
+		);
+	foreach ( $sources as $name => $target ) {
+		$source = ai4seo_get_raw_option_snapshot( $name );
+		if ( null === $source ) {
+			return ai4seo_plugin_update_step_result( 'failed', 'verify:' . $name );
+		}
+		if ( $source['exists'] && array() !== $source['value'] ) {
+			// Never copy a legacy collection to an option if indexed storage already owns it.
+			if ( ai4seo_is_post_state_storage_paused() || ai4seo_uses_post_state_tables() || ! ai4seo_migrate_plugin_update_option( $name, $target ) ) {
+				return ai4seo_plugin_update_step_result( 'blocked', 'verify:' . $name );
+			}
+		}
+	}
+	$queue = ai4seo_get_bulk_generation_context_readiness( $context, false );
+	if ( 'ready' !== $queue['status'] ) {
+		return ai4seo_plugin_update_step_result( 'system_error' === $queue['status'] ? 'failed' : 'blocked', 'verify:' . ( $queue['blocked_sources'][0] ?? 'queue' ) );
+	}
+	return ai4seo_plugin_update_step_result( 'completed' );
+}
+
+/**
  * Read context-specific update prerequisites without treating retained historical rows as a global blocker.
  *
  * @param string $context Metadata or attachment attributes.
@@ -395,7 +588,20 @@ function ai4seo_is_plugin_update_context_ready( string $context, bool $automatic
 	}
 	$required = 'metadata' === $context ? array( 'settings_220' ) : array( 'attachment_formats' );
 	if ( $automatic ) {
-		$required       = array_merge( $required, array( 'history', 'settings_200' ) );
+		$required = array_merge( $required, array( 'history', 'settings_200' ) );
+		if ( 'verify_site_data' === ( $progress['steps']['history']['reason'] ?? '' ) ) {
+			$storage = ai4seo_read_post_state_storage_status();
+			if ( ! in_array( $storage['phase'] ?? '', array( 'legacy', 'active' ), true ) ) {
+				return false;
+			}
+			// A partially published recovery must never admit an unverified context.
+			foreach ( array_merge( $required, array( 'legacy_126', 'account_compatibility', 'recovery_' . $context ) ) as $key ) {
+				if ( 'completed' !== ( $progress['steps'][ $key ]['status'] ?? '' ) ) {
+					return false;
+				}
+			}
+		}
+		$required[]     = 'recovery_' . $context;
 		$legacy_options = 'metadata' === $context
 			? array( 'ai4seo_missing_seo_data_post_ids', 'ai4seo_failed_to_fill_post_ids', 'ai4seo_failed_to_fill_metadata_post_ids' )
 			: array( 'ai4seo_failed_to_fill_attributes_attachment_post_ids' );
@@ -564,17 +770,22 @@ function ai4seo_get_plugin_update_notice_html( bool $embedded = false, ?array $p
 	}
 	$html    = '';
 	$labels  = array(
-		'history'               => __( 'Installation history', 'ai-for-seo' ),
-		'legacy_cache'          => __( 'Previous generation data', 'ai-for-seo' ),
-		'active_metadata'       => __( 'Previous metadata', 'ai-for-seo' ),
-		'notifications'         => __( 'Notification preferences', 'ai-for-seo' ),
-		'account_maintenance'   => __( 'Account synchronization', 'ai-for-seo' ),
-		'account_compatibility' => __( 'Previous account configuration', 'ai-for-seo' ),
-		'cache_invalidation'    => __( 'Cached statistics', 'ai-for-seo' ),
-		'post_state_storage_v1' => __( 'Post status storage', 'ai-for-seo' ),
+		'history'                        => __( 'Installation history', 'ai-for-seo' ),
+		'recovery_metadata'              => __( 'Metadata Autopilot', 'ai-for-seo' ),
+		'recovery_attachment_attributes' => __( 'Media Autopilot', 'ai-for-seo' ),
+		'legacy_cache'                   => __( 'Previous generation data', 'ai-for-seo' ),
+		'active_metadata'                => __( 'Previous metadata', 'ai-for-seo' ),
+		'notifications'                  => __( 'Notification preferences', 'ai-for-seo' ),
+		'account_maintenance'            => __( 'Account synchronization', 'ai-for-seo' ),
+		'account_compatibility'          => __( 'Previous account configuration', 'ai-for-seo' ),
+		'cache_invalidation'             => __( 'Cached statistics', 'ai-for-seo' ),
+		'post_state_storage_v1'          => __( 'Post status storage', 'ai-for-seo' ),
 	);
 	$reasons = array(
 		'history_unknown'           => __( 'The previous installation version could not be verified.', 'ai-for-seo' ),
+		'history_invalid'           => __( 'The stored installation history is malformed.', 'ai-for-seo' ),
+		'history_missing'           => __( 'The version marker and the previous update checkpoint are missing.', 'ai-for-seo' ),
+		'history_read_failed'       => __( 'Installation history could not be read from the database.', 'ai-for-seo' ),
 		'settings_unreadable'       => __( 'Stored settings could not be read.', 'ai-for-seo' ),
 		'settings_not_committed'    => __( 'Some compatibility settings could not be safely applied.', 'ai-for-seo' ),
 		'heavy_operations_disabled' => __( 'Intensive database operations are disabled in your settings.', 'ai-for-seo' ),
@@ -603,7 +814,11 @@ function ai4seo_get_plugin_update_notice_html( bool $embedded = false, ?array $p
 		foreach ( $steps as $name => $step ) {
 			$label  = $labels[ $name ] ?? __( 'Compatibility settings', 'ai-for-seo' );
 			$reason = $reasons[ $step['reason'] ] ?? __( 'This step could not be completed. It will be checked again.', 'ai-for-seo' );
-			$html  .= '<li><strong>' . esc_html( $label ) . ':</strong> ' . esc_html( $reason );
+			if ( 0 === strpos( $step['reason'], 'verify:' ) ) {
+				/* translators: %s: Name of the setting or queue requiring verification. */
+				$reason = sprintf( __( 'The saved value for %s could not be verified. Review this setting or queue before retrying.', 'ai-for-seo' ), substr( $step['reason'], 7 ) );
+			}
+			$html .= '<li><strong>' . esc_html( $label ) . ':</strong> ' . esc_html( $reason );
 			if ( $step['issues'] > 0 ) {
 				/* translators: %d: Number of original records requiring attention. */
 				$html .= ' ' . esc_html( sprintf( __( 'Affected records: %d.', 'ai-for-seo' ), $step['issues'] ) );

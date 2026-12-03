@@ -635,7 +635,7 @@ function ai4seo_delete_environmental_variable( string $environmental_variable_na
 
 
 /**
- * Deletes all environmental variables
+ * Reset environmental overrides while retaining verified version and storage routing.
  *
  * @return bool
  */
@@ -651,10 +651,37 @@ function ai4seo_delete_all_environmental_variables(): bool {
 		return false;
 	}
 
-	$delete_result = ai4seo_compare_and_delete_option_snapshot(
-		AI4SEO_ENVIRONMENTAL_VARIABLES_OPTION_NAME,
-		$option_snapshot
-	);
+	$owned = $option_snapshot['value'][ AI4SEO_ENVIRONMENTAL_VARIABLE_POST_STATE_STORAGE ] ?? array();
+	if ( $owned && ( ! ai4seo_validate_post_state_storage_status( $owned ) || ! in_array( $owned['phase'], array( 'active', 'legacy' ), true ) ) ) {
+		return false;
+	}
+	// Keep the routing record and its matching cursors while tables own live queue data.
+	$preserved = array();
+	if ( 'active' === ( $owned['phase'] ?? '' ) ) {
+		$checkpoint_keys = array(
+			AI4SEO_ENVIRONMENTAL_VARIABLE_POST_STATE_STORAGE,
+			AI4SEO_ENVIRONMENTAL_VARIABLE_TITLE_ORDER,
+			AI4SEO_ENVIRONMENTAL_VARIABLE_POSTS_TABLE_ANALYSIS_STATE,
+			AI4SEO_ENVIRONMENTAL_VARIABLE_POSTS_TABLE_ANALYSIS_PROGRESS,
+			AI4SEO_ENVIRONMENTAL_VARIABLE_POSTS_TABLE_ANALYSIS_LAST_POST_ID,
+			AI4SEO_ENVIRONMENTAL_VARIABLE_GENERATION_STATUS_SUMMARY_REBUILD_STATE,
+		);
+		$preserved       = array_intersect_key( $option_snapshot['value'], array_flip( $checkpoint_keys ) );
+	} elseif ( 'legacy' === ( $owned['phase'] ?? '' ) ) {
+		// The export receipt identifies the authoritative options even while table cleanup is pending.
+		$preserved[ AI4SEO_ENVIRONMENTAL_VARIABLE_POST_STATE_STORAGE ] = $owned;
+	}
+	$version = $option_snapshot['value'][ AI4SEO_ENVIRONMENTAL_VARIABLE_LAST_KNOWN_PLUGIN_VERSION ] ?? null;
+	if ( '0.0.0' !== $version && ai4seo_is_valid_plugin_update_version( $version ) ) {
+		$preserved[ AI4SEO_ENVIRONMENTAL_VARIABLE_LAST_KNOWN_PLUGIN_VERSION ] = $version;
+	}
+	if ( $preserved ) {
+		$delete_result = $preserved === $option_snapshot['value']
+			? ai4seo_get_raw_option_snapshot( AI4SEO_ENVIRONMENTAL_VARIABLES_OPTION_NAME ) === $option_snapshot
+			: true === ai4seo_compare_and_swap_option_snapshot( AI4SEO_ENVIRONMENTAL_VARIABLES_OPTION_NAME, $option_snapshot, $preserved );
+	} else {
+		$delete_result = ai4seo_compare_and_delete_option_snapshot( AI4SEO_ENVIRONMENTAL_VARIABLES_OPTION_NAME, $option_snapshot );
+	}
 
 	if ( true === $delete_result ) {
 		ai4seo_read_all_environmental_variables( false );
@@ -853,7 +880,11 @@ function ai4seo_compare_and_swap_environmental_variable_value(
 		return false;
 	}
 
-	if ( AI4SEO_ENVIRONMENTAL_VARIABLE_TITLE_ORDER !== $environmental_variable_name ) {
+	$is_storage_checkpoint = AI4SEO_ENVIRONMENTAL_VARIABLE_POST_STATE_STORAGE === $environmental_variable_name;
+	if ( $is_storage_checkpoint ) {
+		$expected_value    = ai4seo_normalize_post_state_storage_status( $expected_value );
+		$replacement_value = ai4seo_normalize_post_state_storage_status( $replacement_value );
+	} elseif ( AI4SEO_ENVIRONMENTAL_VARIABLE_TITLE_ORDER !== $environmental_variable_name ) {
 		$expected_value    = ai4seo_deep_sanitize( $expected_value );
 		$replacement_value = ai4seo_deep_sanitize( $replacement_value );
 	}
@@ -873,17 +904,17 @@ function ai4seo_compare_and_swap_environmental_variable_value(
 
 	$mutation_result    = false;
 	$mutation_succeeded = ai4seo_mutate_environmental_variable_overrides(
-		static function ( array $current_overrides ) use ( $environmental_variable_name, $expected_value, $replacement_value ): array {
+		static function ( array $current_overrides ) use ( $environmental_variable_name, $expected_value, $replacement_value, $is_storage_checkpoint ): array {
 			$current_value = AI4SEO_DEFAULT_ENVIRONMENTAL_VARIABLES[ $environmental_variable_name ];
 
-			if (
-				array_key_exists( $environmental_variable_name, $current_overrides )
-				&& ai4seo_validate_environmental_variable_value(
-					$environmental_variable_name,
-					$current_overrides[ $environmental_variable_name ]
-				)
-			) {
-				$current_value = $current_overrides[ $environmental_variable_name ];
+			if ( array_key_exists( $environmental_variable_name, $current_overrides ) ) {
+				$stored_value = $current_overrides[ $environmental_variable_name ];
+				if ( ai4seo_validate_environmental_variable_value( $environmental_variable_name, $stored_value ) ) {
+					$current_value = $is_storage_checkpoint ? ai4seo_normalize_post_state_storage_status( $stored_value ) : $stored_value;
+				} elseif ( $is_storage_checkpoint ) {
+					// An unreadable checkpoint must never match the empty initial state.
+					$current_value = null;
+				}
 			}
 
 			if ( $current_value !== $expected_value ) {
@@ -909,7 +940,8 @@ function ai4seo_compare_and_swap_environmental_variable_value(
 			);
 		},
 		false,
-		$mutation_result
+		$mutation_result,
+		$is_storage_checkpoint
 	);
 
 	$did_replace = $mutation_succeeded && true === $mutation_result;

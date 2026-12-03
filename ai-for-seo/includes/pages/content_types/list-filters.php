@@ -691,9 +691,20 @@ if ( ! function_exists( 'ai4seo_setup_content_type_filters' ) ) {
 			}
 		}
 
-		$reset_url = '' !== $args['form_action'] ? $args['form_action'] : $form_action_url;
+		$reset_url           = '' !== $args['form_action'] ? $args['form_action'] : $form_action_url;
+		$stable_capabilities = ai4seo_has_stable_content_type_capabilities( $args );
 
 		return array(
+			'count_scope'                  => ai4seo_get_content_type_count_scope( $args, $filter_text, $filter_language, $hidden_fields, $stable_capabilities ),
+			'allow_count_history'          => $stable_capabilities,
+			'can_refresh_counts'           => null === $args['scoped_post_ids']
+				&& ! $args['disabled_taxonomy_terms']
+				&& '' === $filter_language
+				&& ( empty( $args['search_file_meta'] ) || '' === $filter_text )
+				&& ( ai4seo_uses_post_state_tables() || (
+					ai4seo_can_edit_others_posts_for_post_types( $args['post_types'] )
+					&& $stable_capabilities
+				) ),
 			'filter_text'                  => $filter_text,
 			'filter_status'                => $filter_status,
 			'filter_language'              => $filter_language,
@@ -713,6 +724,40 @@ if ( ! function_exists( 'ai4seo_setup_content_type_filters' ) ) {
 			'reset_url'                    => $reset_url,
 		);
 	}
+}
+
+/**
+ * Bind display values to their inventory and permission scope across page loads.
+ *
+ * @param array  $args Query restrictions.
+ * @param string $text Search string.
+ * @param string $language Language filter.
+ * @param array  $hidden Routing fields.
+ * @param bool   $stable_capabilities Whether per-post access can be represented by the user's capabilities.
+ * @return string Opaque tab storage key.
+ */
+function ai4seo_get_content_type_count_scope( array $args, string $text, string $language, array $hidden, bool $stable_capabilities = true ): string {
+	$user  = wp_get_current_user();
+	$scope = array(
+		get_current_blog_id(),
+		$user->ID,
+		$user->allcaps,
+		$stable_capabilities,
+		is_super_admin( $user->ID ),
+		determine_locale(),
+		(array) ( $args['post_types'] ?? array( $args['post_type'] ?? '' ) ),
+		$args['post_status'] ?? array(),
+		$args['author_not_in'] ?? array(),
+		$args['post_mime_types'] ?? array(),
+		$args['disabled_wpml_language_codes'] ?? array(),
+		$args['disabled_taxonomy_terms'] ?? array(),
+		$args['scoped_post_ids'] ?? null,
+		$hidden['post_id'] ?? 0,
+		$hidden['lang'] ?? '',
+		$text,
+		$language,
+	);
+	return hash( 'sha256', (string) wp_json_encode( $scope ) );
 }
 
 if ( ! function_exists( 'ai4seo_get_list_waiting_mime_types' ) ) {
@@ -1027,7 +1072,8 @@ if ( ! function_exists( 'ai4seo_read_content_type_status_snapshot' ) ) {
 			$result['sources'][ $status ] = $source;
 			$result['quality'][ $status ] = $source['read_succeeded'] && $source['complete'];
 		}
-		$readiness = ai4seo_get_posts_table_analysis_readiness();
+		$readiness               = ai4seo_get_posts_table_analysis_readiness();
+		$result['edits_pending'] = ! empty( $readiness['edits_pending'] ) && ! in_array( false, $result['quality'], true ) && ai4seo_is_posts_table_analysis_possible();
 		foreach ( array( 'complete', 'missing' ) as $status ) {
 			$result['quality'][ $status ] = $result['quality'][ $status ] && $readiness['complete'];
 		}
@@ -1217,7 +1263,7 @@ if ( ! function_exists( 'ai4seo_get_content_type_list_quality_notice' ) ) {
 	 * @return string Escaped notice markup.
 	 */
 	function ai4seo_get_content_type_list_quality_notice( array $filter_context, array $status_counts ): string {
-		if ( ! in_array( null, $status_counts, true ) ) {
+		if ( ! in_array( null, $status_counts, true ) || ! empty( $filter_context['counts_updating'] ) ) {
 			return '';
 		}
 		$analysis       = ai4seo_get_posts_table_analysis_status();
@@ -1954,17 +2000,7 @@ if ( ! function_exists( 'ai4seo_sort_content_type_post_ids_for_list' ) ) {
 		$post_ids = array_values( array_unique( array_filter( array_map( 'absint', $post_ids ) ) ) );
 		$orderby  = sanitize_key( $orderby );
 
-		// Title-filtered status lists reuse the shared PHP sorter so they match the legacy list ordering.
-		if ( 'title' === $orderby ) {
-			return ai4seo_sort_content_type_ids(
-				$post_ids,
-				'title',
-				$order,
-				ai4seo_get_content_type_post_title_map( $post_ids )
-			);
-		}
-
-		return ai4seo_sort_content_type_ids( $post_ids, 'id', $order );
+		return ai4seo_sort_content_type_ids( $post_ids, 'title' === $orderby ? 'title' : 'id', $order );
 	}
 }
 
@@ -2341,6 +2377,24 @@ if ( ! function_exists( 'ai4seo_get_content_type_status_filter_hydration_result'
 			$filter_status = 'all';
 		}
 
+		$stable_capabilities = ai4seo_has_stable_content_type_capabilities( $args );
+		$count_scope         = ai4seo_get_content_type_count_scope( $args, $filter_text, '', $hidden_fields, $stable_capabilities );
+		if ( ! empty( $args['refresh_counts'] ) && ! ai4seo_uses_post_state_tables()
+			&& ( ! $stable_capabilities || ! ai4seo_can_edit_others_posts_for_post_types( $post_types ) ) ) {
+			return array( 'reload_required' => true );
+		}
+
+		// Intermediate polls only wait for the previously verified snapshot. The final poll always validates the inventory.
+		if ( ! empty( $args['refresh_counts'] ) && ! empty( $args['pending_fingerprint'] ) && $args['pending_fingerprint'] === $status_snapshot['fingerprint']
+			&& ! empty( $status_snapshot['edits_pending'] ) && ! ai4seo_is_content_type_list_cache_namespace_dirty() ) {
+			return array(
+				'quality_version'     => 2,
+				'quality_fingerprint' => $status_snapshot['fingerprint'],
+				'count_scope'         => $count_scope,
+				'counts_updating'     => true,
+			);
+		}
+
 		// Cache only within the request because the rendered HTML contains fresh WordPress nonces.
 		$cache_version            = function_exists( 'ai4seo_get_content_type_list_cache_version' ) ? ai4seo_get_content_type_list_cache_version() : 1;
 		$request_cache_scope      = ai4seo_get_content_type_list_request_cache_scope( $cache_version );
@@ -2369,6 +2423,7 @@ if ( ! function_exists( 'ai4seo_get_content_type_status_filter_hydration_result'
 					'new_or_existing_filter_reference_timestamp' => $new_or_existing_filter_reference_timestamp,
 					'cache_version'                => $cache_version,
 					'request_cache_scope'          => $request_cache_scope,
+					'count_scope'                  => $count_scope,
 				)
 			)
 		);
@@ -2418,7 +2473,7 @@ if ( ! function_exists( 'ai4seo_get_content_type_status_filter_hydration_result'
 			$is_cache_namespace_dirty = true;
 		}
 		// Rebuild the same status-link context used by the initial controls, but with exact hydrated counts.
-		$filter_context   = array(
+		$filter_context                    = array(
 			'filter_text'     => $filter_text,
 			'filter_status'   => $filter_status,
 			'filter_language' => '',
@@ -2429,14 +2484,20 @@ if ( ! function_exists( 'ai4seo_get_content_type_status_filter_hydration_result'
 			'hidden_fields'   => $hidden_fields,
 			'nonce_action'    => sanitize_key( (string) ( $args['nonce_action'] ?? 'ai4seo_content_type_filter_form' ) ),
 			'nonce_name'      => sanitize_key( (string) ( $args['nonce_name'] ?? 'ai4seo_content_type_filter_nonce' ) ),
+			'status_snapshot' => $status_snapshot,
+			'list_error'      => ai4seo_content_type_list_read_failures() !== $read_failures ? ai4seo_content_type_list_error() : '',
 		);
-		$total_items      = array_key_exists( $filter_status, $status_counts ) ? $status_counts[ $filter_status ] : null;
-		$visible_statuses = ai4seo_get_visible_content_type_status_filter_keys( $status_options, $status_counts );
-		$result           = array(
+		$filter_context['counts_updating'] = ai4seo_are_content_type_counts_updating( $filter_context, $status_counts );
+		$total_items                       = array_key_exists( $filter_status, $status_counts ) ? $status_counts[ $filter_status ] : null;
+		$visible_statuses                  = ai4seo_get_visible_content_type_status_filter_keys( $status_options, $status_counts );
+		$result                            = array(
 			'quality_version'              => 2,
 			'quality_fingerprint'          => $status_snapshot['fingerprint'],
 			'quality'                      => $status_snapshot['quality'],
 			'status_filter_html'           => ai4seo_get_content_type_status_filters_html( $filter_context, $status_counts ),
+			'count_scope'                  => $count_scope,
+			'counts_updating'              => $filter_context['counts_updating'],
+			'quality_notice'               => ai4seo_get_content_type_list_quality_notice( $filter_context, $status_counts ),
 			'status_counts'                => $status_counts,
 			'visible_statuses'             => $visible_statuses,
 			'show_retry_all_failed_button' => ai4seo_should_show_content_type_retry_all_failed_button( $status_options, $status_counts ),
@@ -2716,6 +2777,9 @@ if ( ! function_exists( 'ai4seo_sort_content_type_ids' ) ) {
 		$orderby   = $sort_args['orderby'];
 		$order     = $sort_args['order'];
 
+		if ( 'title' === $orderby ) {
+			return ai4seo_sort_legacy_list_titles( $post_ids, $order );
+		}
 		$sort_direction = ( 'asc' === $order ) ? 1 : -1;
 
 		usort(
@@ -2725,20 +2789,14 @@ if ( ! function_exists( 'ai4seo_sort_content_type_ids' ) ) {
 					return $sort_direction * ( $first_post_id <=> $second_post_id );
 				}
 
-				if ( 'seo_progress' === $orderby ) {
-					$first_known  = isset( $sort_value_map[ $first_post_id ] ) && is_numeric( $sort_value_map[ $first_post_id ] );
-					$second_known = isset( $sort_value_map[ $second_post_id ] ) && is_numeric( $sort_value_map[ $second_post_id ] );
-					if ( $first_known !== $second_known ) {
-						return $first_known ? -1 : 1;
-					}
-					$first_sort_value  = (float) ( $sort_value_map[ $first_post_id ] ?? 0 );
-					$second_sort_value = (float) ( $sort_value_map[ $second_post_id ] ?? 0 );
-					$sort_result       = $first_sort_value <=> $second_sort_value;
-				} else {
-					$first_sort_value  = (string) ( $sort_value_map[ $first_post_id ] ?? '' );
-					$second_sort_value = (string) ( $sort_value_map[ $second_post_id ] ?? '' );
-					$sort_result       = strnatcasecmp( $first_sort_value, $second_sort_value );
+				$first_known  = isset( $sort_value_map[ $first_post_id ] ) && is_numeric( $sort_value_map[ $first_post_id ] );
+				$second_known = isset( $sort_value_map[ $second_post_id ] ) && is_numeric( $sort_value_map[ $second_post_id ] );
+				if ( $first_known !== $second_known ) {
+					return $first_known ? -1 : 1;
 				}
+				$first_sort_value  = (float) ( $sort_value_map[ $first_post_id ] ?? 0 );
+				$second_sort_value = (float) ( $sort_value_map[ $second_post_id ] ?? 0 );
+				$sort_result       = $first_sort_value <=> $second_sort_value;
 
 				if ( 0 === $sort_result ) {
 					return $second_post_id <=> $first_post_id;
@@ -2750,6 +2808,21 @@ if ( ! function_exists( 'ai4seo_sort_content_type_ids' ) ) {
 
 		return $post_ids;
 	}
+}
+
+/**
+ * Check whether pending edits explain every missing filter count.
+ *
+ * @param array $context List diagnostics.
+ * @param array $counts Authoritative counts.
+ * @return bool Whether to show inline updating labels.
+ */
+function ai4seo_are_content_type_counts_updating( array $context, array $counts ): bool {
+	$unknown_statuses = array_keys( $counts, null, true );
+	return $unknown_statuses
+		&& empty( $context['list_error'] )
+		&& ! empty( $context['status_snapshot']['edits_pending'] )
+		&& ! array_diff( $unknown_statuses, array( 'complete', 'missing', 'waiting_to_queue' ) );
 }
 
 if ( ! function_exists( 'ai4seo_get_content_type_status_filters_html' ) ) {
@@ -2826,6 +2899,10 @@ if ( ! function_exists( 'ai4seo_get_content_type_status_filters_html' ) ) {
 			$base_query_args[ $this_hidden_field_name ] = $this_hidden_field_value;
 		}
 
+		if ( ! empty( $filter_context['counts_updating'] ) && 'de' === substr( determine_locale(), 0, 2 ) ) {
+			// Supplement the installed German language pack for these new labels.
+			load_textdomain( 'ai-for-seo', AI4SEO_PLUGIN_DIR_PATH . 'languages/filter-counts-de.mo', determine_locale() );
+		}
 		$visible_status_filter_keys = ai4seo_get_visible_content_type_status_filter_keys( $status_options, $status_counts );
 		$visible_status_options     = array();
 
@@ -2875,12 +2952,20 @@ if ( ! function_exists( 'ai4seo_get_content_type_status_filters_html' ) ) {
 			$this_status_link_classes      = ( $filter_status === $this_status_key ) ? 'current' : '';
 			$this_status_link_aria_current = ( $filter_status === $this_status_key ) ? ' aria-current="page"' : '';
 
-			$status_filter_items_html         .= '<li class="' . esc_attr( $this_status_key ) . '">';
-				$status_filter_items_html     .= '<a href="' . esc_url( $this_status_url ) . '" class="' . esc_attr( $this_status_link_classes ) . '"' . $this_status_link_aria_current . '>';
-					$status_filter_items_html .= esc_html( $this_status_label );
-					$unknown_label             = 'unverified' === $this_status_key ? __( 'Review', 'ai-for-seo' ) : __( 'Unavailable', 'ai-for-seo' );
-					$status_filter_items_html .= ' <span class="count">(' . esc_html( null === $status_counts[ $this_status_key ] ? $unknown_label : ai4seo_format_number_i18n( $this_status_count ) ) . ')</span>';
-				$status_filter_items_html     .= '</a>';
+			$unknown_label = 'unverified' === $this_status_key ? __( 'Review', 'ai-for-seo' ) : __( 'Unavailable', 'ai-for-seo' );
+			$updating      = null === $status_counts[ $this_status_key ] && ! empty( $filter_context['counts_updating'] );
+			if ( $updating ) {
+				$unknown_label = __( 'Updating…', 'ai-for-seo' );
+			}
+			$status_filter_items_html .= '<li class="' . esc_attr( $this_status_key ) . '">';
+			$status_filter_items_html .= '<a href="' . esc_url( $this_status_url ) . '" class="' . esc_attr( $this_status_link_classes ) . '"' . $this_status_link_aria_current . '>';
+			$status_filter_items_html .= esc_html( $this_status_label );
+			$status_filter_items_html .= ' <span class="count">(' . esc_html( null === $status_counts[ $this_status_key ] ? $unknown_label : ai4seo_format_number_i18n( $this_status_count ) ) . ')</span></a>';
+			if ( $updating ) {
+				$status_filter_items_html .= ' <span class="ai4seo-last-count-tooltip" hidden>'
+					. ai4seo_get_icon_with_tooltip_tag( esc_html__( 'Last confirmed count. This value is being updated in the background.', 'ai-for-seo' ), 'ai4seo-gray-icon', 'circle-exclamation', __( 'About this count', 'ai-for-seo' ) )
+					. '</span>';
+			}
 
 			if ( $status_filter_index < ( $num_status_options - 1 ) ) {
 				$status_filter_items_html .= ' |';
@@ -3005,7 +3090,8 @@ if ( ! function_exists( 'ai4seo_get_content_type_filter_controls_html' ) ) {
 
 		$text_filter_reset_url = add_query_arg( $text_filter_reset_query_args, $form_action_url );
 
-		$status_filter_items_html = ai4seo_get_content_type_status_filters_html( $filter_context, $status_counts );
+		$filter_context['counts_updating'] = ai4seo_are_content_type_counts_updating( $filter_context, $status_counts );
+		$status_filter_items_html          = ai4seo_get_content_type_status_filters_html( $filter_context, $status_counts );
 
 		$search_hidden_fields_html = $hidden_fields_html
 			. '<input type="hidden" name="' . esc_attr( $nonce_name ) . '" value="' . esc_attr( $filter_nonce ) . '" />';
@@ -3054,10 +3140,12 @@ if ( ! function_exists( 'ai4seo_get_content_type_filter_controls_html' ) ) {
 		$should_defer_status_filters    = ! empty( $render_args['defer_status_filters'] ) && ! in_array( null, $status_counts, true );
 		$content_context                = ai4seo_normalize_content_type_list_context( (string) ( $render_args['content_context'] ?? AI4SEO_BULK_GENERATION_QUEUE_CONTEXT_METADATA ) );
 		$retry_all_failed_button_target = sanitize_html_class( (string) ( $render_args['retry_all_failed_button_target'] ?? '' ) );
-		$status_filter_attributes       = 'class="subsubsub ai4seo-content-list-status-filters"';
+		$status_filter_attributes       = 'class="subsubsub ai4seo-content-list-status-filters"'
+			. ' data-ai4seo-count-scope="' . esc_attr( $filter_context['count_scope'] ?? '' ) . '"'
+			. ' data-ai4seo-count-history="' . (int) ! empty( $filter_context['allow_count_history'] ) . '"'
+			. ' data-ai4seo-counts="' . esc_attr( wp_json_encode( $status_counts ) ) . '"';
 
 		if ( $should_defer_status_filters ) {
-			$hydration_hidden_fields         = ai4seo_get_content_type_status_filter_hydration_hidden_fields( $hidden_fields );
 			$loading_status_filter_separator = '' !== $status_filter_items_html ? ' | ' : '';
 
 			// Show operators that exact counts are still loading; AJAX replaces the whole list on success.
@@ -3066,9 +3154,12 @@ if ( ! function_exists( 'ai4seo_get_content_type_filter_controls_html' ) ) {
 				. '<span>' . esc_html__( 'Loading status filters...', 'ai-for-seo' ) . '</span>'
 				. '</li>';
 
-			// The initial page renders only cheap counts; exact status filters are hydrated after first paint.
-			$status_filter_attributes = 'class="subsubsub ai4seo-content-list-status-filters"'
-				. ' data-ai4seo-defer-status-filters="1"'
+			$status_filter_attributes .= ' data-ai4seo-defer-status-filters="1"';
+		}
+		$refresh_pending = $filter_context['counts_updating'] && ! empty( $filter_context['can_refresh_counts'] );
+		if ( $should_defer_status_filters || $refresh_pending ) {
+			$hydration_hidden_fields   = ai4seo_get_content_type_status_filter_hydration_hidden_fields( $hidden_fields );
+			$status_filter_attributes .= ' data-ai4seo-refresh-counts="' . (int) $refresh_pending . '"'
 				. ' data-ai4seo-content-context="' . esc_attr( $content_context ) . '"'
 				. ' data-ai4seo-quality-fingerprint="' . esc_attr( $filter_context['status_snapshot']['fingerprint'] ?? '' ) . '"'
 				. ' data-ai4seo-post-type="' . esc_attr( sanitize_key( (string) ( $render_args['post_type'] ?? '' ) ) ) . '"'
@@ -3114,7 +3205,7 @@ if ( ! function_exists( 'ai4seo_get_content_type_filter_controls_html' ) ) {
 						$output .= ai4seo_get_button_tag( esc_html__( 'Search', 'ai-for-seo' ), 'ai4seo-content-list-search-submit', 'ai4seo_add_loading_html_to_element(this); ai4seo_show_full_page_loading_screen(); jQuery(this).closest("form").submit();' );
 
 		if ( $has_active_text_filter ) {
-			$output .= ai4seo_get_a_tag_icon_button_tag( $text_filter_reset_url, '', '', '', esc_html__( 'Reset', 'ai-for-seo' ), 'ai4seo-abort-button ai4seo-content-list-search-reset-button', 'ai4seo_add_loading_html_to_element(this); ai4seo_show_full_page_loading_screen();' );
+			$output .= ai4seo_get_a_tag_icon_button_tag( $text_filter_reset_url, '', '', '', esc_html__( 'Clear search', 'ai-for-seo' ), 'ai4seo-abort-button ai4seo-content-list-search-reset-button', 'ai4seo_add_loading_html_to_element(this); ai4seo_show_full_page_loading_screen();' );
 		}
 
 					$output .= '</form>';

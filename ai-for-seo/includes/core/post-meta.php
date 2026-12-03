@@ -119,6 +119,17 @@ function ai4seo_remove_obsolete_generated_data_fields( array &$generated_data ):
 
 
 /**
+ * Checks whether a stored generation timestamp is a positive integer.
+ *
+ * @param mixed $timestamp Decoded timestamp value.
+ * @return bool
+ */
+function ai4seo_is_valid_stored_generated_timestamp( $timestamp ): bool {
+	return is_int( $timestamp ) && $timestamp > 0;
+}
+
+
+/**
  * Canonicalizes the pre-2.0.2 shared social field aliases and their provenance.
  *
  * Canonical values and timestamps win when a mixed historical snapshot contains both forms.
@@ -149,8 +160,7 @@ function ai4seo_canonicalize_legacy_generated_data_field_aliases( array $generat
 
 		if ( $alias_timestamp_exists
 			&& ( ! $alias_value_exists
-				|| ! is_int( $generated_at_by_field[ $legacy_alias ] )
-				|| $generated_at_by_field[ $legacy_alias ] <= 0
+				|| ! ai4seo_is_valid_stored_generated_timestamp( $generated_at_by_field[ $legacy_alias ] )
 			)
 		) {
 			return false;
@@ -412,7 +422,7 @@ function ai4seo_decode_generated_data_postmeta_value_authoritatively(
 		}
 
 		if ( 'generated_at' === $generated_data_key ) {
-			if ( ! is_int( $generated_data_value ) || $generated_data_value <= 0 ) {
+			if ( ! ai4seo_is_valid_stored_generated_timestamp( $generated_data_value ) ) {
 				$diagnostics['reason'] = 'invalid_timestamp';
 				$diagnostics['field']  = 'generated_at';
 				return false;
@@ -464,8 +474,7 @@ function ai4seo_decode_generated_data_postmeta_value_authoritatively(
 			|| sanitize_key( $generated_field ) !== $generated_field
 			|| ! in_array( $generated_field, $supported_generated_data_fields, true )
 			|| ! array_key_exists( $generated_field, $generated_data )
-			|| ! is_int( $generated_timestamp )
-			|| $generated_timestamp <= 0
+			|| ! ai4seo_is_valid_stored_generated_timestamp( $generated_timestamp )
 		) {
 			$diagnostics['reason'] = 'invalid_provenance';
 			$diagnostics['field']  = 'generated_at_by_field';
@@ -1325,9 +1334,10 @@ function ai4seo_delete_postmeta_for_post_ids_and_meta_key(
  *
  * @param string        $meta_key Postmeta key.
  * @param callable|null $ownership_checkpoint Optional lease-renewal/ownership callback.
+ * @param callable|null $before_delete_page Optional operation on the exact positive owners before deleting their rows.
  * @return bool True on success.
  */
-function ai4seo_delete_all_postmeta_for_meta_key( string $meta_key, ?callable $ownership_checkpoint = null ): bool {
+function ai4seo_delete_all_postmeta_for_meta_key( string $meta_key, ?callable $ownership_checkpoint = null, ?callable $before_delete_page = null ): bool {
 	global $wpdb;
 
 	$meta_key = sanitize_key( $meta_key );
@@ -1442,6 +1452,11 @@ function ai4seo_delete_all_postmeta_for_meta_key( string $meta_key, ?callable $o
 		$next_meta_id_cursor = (int) end( $affected_meta_ids );
 
 		if ( $next_meta_id_cursor <= $meta_id_cursor ) {
+			ai4seo_invalidate_postmeta_table_count_cache_after_direct_delete();
+			return false;
+		}
+
+		if ( $before_delete_page && ! $before_delete_page( array_values( $affected_post_id_lookup ), $ownership_checkpoint ) ) {
 			ai4seo_invalidate_postmeta_table_count_cache_after_direct_delete();
 			return false;
 		}

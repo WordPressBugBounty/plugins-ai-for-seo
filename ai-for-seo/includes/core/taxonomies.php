@@ -755,7 +755,7 @@ function ai4seo_get_taxonomy_proxy_count_labels( int $count, string $option_name
 		$key   = null === $state ? null : ai4seo_post_state_key( $option_name, 2, $state );
 		$rows  = null === $key ? null : ai4seo_post_state_query(
 			'SELECT names.taxonomy,COUNT(*) AS amount FROM
-			(SELECT s.post_id,MIN(m.meta_value) AS taxonomy FROM {{memberships}} s
+			(SELECT s.post_id,MIN(m.meta_value) AS taxonomy FROM ' . ai4seo_membership_relation( $state, $key ) . ' s
 			JOIN {{meta}} m ON m.post_id=s.post_id AND m.meta_key={{name_key}}
 			WHERE s.area={{area}} AND s.generation={{generation}} AND s.bucket={{bucket}} AND s.post_type={{type}}
 			GROUP BY s.post_id HAVING COUNT(*)=1) names GROUP BY names.taxonomy',
@@ -904,10 +904,14 @@ function ai4seo_read_taxonomy_proxy_list_page( string $taxonomy, string $availab
 		if ( null === $state || empty( $ready['contexts'][ AI4SEO_BULK_GENERATION_QUEUE_CONTEXT_METADATA ] ) ) {
 			return new WP_Error( 'taxonomy_status_unavailable' );
 		}
+		$source    = array(
+			'area'       => 1,
+			'generation' => $state['generation'],
+		);
+		$missing   = ai4seo_membership_relation( $state, $source + array( 'bucket' => 1 ) );
+		$complete  = ai4seo_membership_relation( $state, $source + array( 'bucket' => 3 ) );
 		$predicate = ai4seo_post_state_sql(
-			' AND EXISTS (SELECT 1 FROM {{memberships}} s WHERE s.area=1 AND s.post_id=p.ID
-			AND ((s.generation={{generation}} AND s.bucket=1) OR (s.generation=0 AND s.bucket IN (4,5,6))))
-			AND NOT EXISTS (SELECT 1 FROM {{memberships}} c WHERE c.area=1 AND c.post_id=p.ID AND c.generation={{generation}} AND c.bucket=3)',
+			' AND (EXISTS (SELECT 1 FROM ' . $missing . ' s WHERE s.area=1 AND s.post_id=p.ID AND s.generation={{generation}} AND s.bucket=1) OR EXISTS (SELECT 1 FROM {{operative}} o WHERE o.area=1 AND o.generation=0 AND o.post_id=p.ID AND o.bucket IN (4,5,6))) AND NOT EXISTS (SELECT 1 FROM ' . $complete . ' c WHERE c.area=1 AND c.post_id=p.ID AND c.generation={{generation}} AND c.bucket=3)',
 			array( 'generation' => $state['generation'] )
 		);
 		if ( false === $predicate ) {
@@ -935,12 +939,7 @@ function ai4seo_read_taxonomy_proxy_list_page( string $taxonomy, string $availab
 		$ids         = array_values( array_intersect( array_map( 'intval', array_column( $rows, 'ID' ) ), $missing_ids ) );
 		$total       = count( $ids );
 		$page        = min( max( 1, $page ), max( 1, (int) ceil( $total / 20 ) ) );
-		$rows        = array_map(
-			static function ( $id ): array {
-				return array( 'ID' => $id );
-			},
-			array_slice( $ids, ( $page - 1 ) * 20, 20 )
-		);
+		$page_ids    = array_slice( $ids, ( $page - 1 ) * 20, 20 );
 	} else {
 		$counts = ai4seo_query_taxonomy_proxy_inventory( 'SELECT COUNT(*) AS amount' . $where, $bindings );
 		if ( is_wp_error( $counts ) ) {
@@ -953,6 +952,7 @@ function ai4seo_read_taxonomy_proxy_list_page( string $taxonomy, string $availab
 		if ( is_wp_error( $rows ) ) {
 			return $rows;
 		}
+		$page_ids = array_map( 'intval', array_column( $rows, 'ID' ) );
 	}
 	$result = array(
 		'rows'          => array(),
@@ -961,13 +961,13 @@ function ai4seo_read_taxonomy_proxy_list_page( string $taxonomy, string $availab
 		'index_pending' => null === $progress || 'completed' !== $progress['phase'] || (int) $pending[0]['amount'] > 0 || ! empty( $unindexed ),
 		'has_errors'    => null !== $progress && 'error' === $progress['last_status'],
 	);
-	foreach ( $rows as $row ) {
-		$context = ai4seo_get_taxonomy_proxy_editor_context( (int) $row['ID'] );
+	foreach ( $page_ids as $post_id ) {
+		$context = ai4seo_get_taxonomy_proxy_editor_context( $post_id );
 		if ( is_wp_error( $context ) || $context['source']['taxonomy'] !== $taxonomy ) {
 			$result['has_errors'] = true;
 			continue;
 		}
-		if ( ai4seo_can_view_taxonomy_proxy( (int) $row['ID'], $context ) ) {
+		if ( ai4seo_can_view_taxonomy_proxy( $post_id, $context ) ) {
 			$result['rows'][] = $context;
 		}
 	}

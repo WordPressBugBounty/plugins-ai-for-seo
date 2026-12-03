@@ -4,7 +4,7 @@ Contributors: spacecodes
 Donate link: https://spa.ce.codes
 Requires at least: 6.6
 Tested up to: 7.1
-Stable tag: 2.6.4
+Stable tag: 2.6.5
 Requires PHP: 7.4
 License: GPL-2.0-or-later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
@@ -137,6 +137,9 @@ Yes. *SOOZ - AI for SEO* analyzes the selected page, post, product, or media fil
 = Will SEO Autopilot overwrite existing SEO titles, descriptions, or media attributes? =
 Not by default. SEO Autopilot keeps existing SEO titles, meta descriptions, focus keyphrases, meta tags, and media attributes unless you enable the related overwrite options in the settings.
 
+= Why does Article 10 appear before Article 2? =
+Standard title sorting compares titles as text, so Article 10 can appear before Article 2. To sort numbered titles in number order in the supported SOOZ Posts, Pages, and Products lists, enable "Natural title sorting with an index" under Settings > Show Advanced Settings > Troubleshooting & Experimental. The lists use standard title sorting while SOOZ prepares the index.
+
 = Which placeholders can I use in metadata, media prefixes, or suffixes? =
 Add placeholders directly to the prefix or suffix fields under Settings > Metadata or Settings > Media Attributes. Supported placeholders are case-insensitive.
 
@@ -226,6 +229,17 @@ It depends on how the generated data is stored and used. If *SOOZ - AI for SEO* 
 We welcome feature requests, editor integration ideas, page builder compatibility requests, and SEO workflow feedback. Please email [support@sooz.ai](mailto:support@sooz.ai) with your suggestions.
 
 == Changelog ==
+
+= 2.6.5 =
+* Reduced database storage for SEO analysis on large sites and added a way to rebuild list statistics while preserving queued work and saved SEO content.
+* Preserved manually written SEO fields when resetting AI-generated data, including edits to previously generated text.
+* Added optional natural title sorting for numbered entries so Article 2 can appear before Article 10.
+* Kept the last confirmed filter counts visible while SEO analysis updates and made it easier to clear a search within the current filter.
+* Improved detection of titles, descriptions and keywords supplied by All in One SEO, including values built from templates.
+* Preserved accented characters and emoji when saving SEO text on sites with older database connections.
+* Corrected preview links and translated SEO prefixes and suffixes when editing posts in another WPML language.
+* Added the generated field names to recent activity so you can see which metadata or media attributes changed.
+* Bug Fixes & Maintenance: Fixed 2 minor bugs affecting offer notifications and contact preference updates.
 
 = 2.6.4 =
 * Reduced background work on sites with large category, tag, and product attribute lists by processing changed terms between weekly checks.

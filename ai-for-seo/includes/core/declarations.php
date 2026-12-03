@@ -14,7 +14,7 @@ if ( ! defined( 'ABSPATH' ) ) {
 // ¯¯¯¯¯¯¯¯¯¯¯¯¯¯¯¯¯¯¯¯¯¯¯¯¯¯¯¯¯¯¯¯¯¯¯¯¯¯¯¯¯¯¯¯¯¯¯¯¯¯¯¯¯¯¯¯¯¯¯¯¯¯¯¯¯¯¯¯¯¯¯¯¯¯¯¯¯¯¯¯¯¯¯¯¯¯¯¯¯¯¯.
 
 // Centralize plugin identity and asset-cache declarations consumed throughout bootstrap.
-const AI4SEO_PLUGIN_VERSION_NUMBER              = '2.6.4';
+const AI4SEO_PLUGIN_VERSION_NUMBER              = '2.6.5';
 const AI4SEO_PLUGIN_NAME                        = 'SOOZ - AI for SEO';
 const AI4SEO_SHORT_PLUGIN_NAME                  = 'SOOZ';
 const AI4SEO_PLUGIN_DESCRIPTION                 = 'One-Click SEO solution. SOOZ - AI for SEO helps your website to rank higher in Web Search results.';
@@ -53,7 +53,17 @@ const AI4SEO_ANALYSIS_RECONCILIATION_OPTION_NAME          = '_ai4seo_analysis_re
 const AI4SEO_DISABLED_QUEUE_INSPECTION_STATE_OPTION_NAME  = 'ai4seo_disabled_queue_inspection_state';
 const AI4SEO_AUTO_RETRY_FAILED_REQUIRED_OPTION_NAME       = '_ai4seo_auto_retry_failed_required';
 const AI4SEO_CONTENT_TYPE_LIST_CACHE_VERSION_OPTION_NAME  = '_ai4seo_content_type_list_cache_version';
-const AI4SEO_TITLE_ORDER_VERSION                          = 1;
+const AI4SEO_TITLE_ORDER_VERSION                          = 2;
+const AI4SEO_INDEX_MAINTENANCE_OPTION                     = 'ai4seo_index_maintenance';
+const AI4SEO_INITIAL_INDEX_MAINTENANCE                    = array(
+	'phase'   => 'titles',
+	'request' => '',
+	'reset'   => false,
+	'enabled' => false,
+	'bytes'   => 0,
+	'reason'  => '',
+);
+const AI4SEO_TITLE_INDEX_STATUSES                         = array( 'publish', 'future', 'draft', 'pending', 'private' );
 const AI4SEO_TITLE_ORDER_BLOCK_SIZE                       = 256;
 const AI4SEO_TITLE_ORDER_BLOCK_GAP                        = 1048576;
 const AI4SEO_TITLE_ORDER_PACKET_BYTES                     = 2097152;
@@ -295,6 +305,22 @@ const AI4SEO_METADATA_KEYWORDS_RECOMMENDED_MAX_ITEMS = 10;
  */
 function ai4seo_get_change_log(): array {
 	return array(
+		array(
+			'date'      => '2026-12-02',
+			'version'   => '2.6.5',
+			'important' => false,
+			'updates'   => array(
+				'Reduced database storage for SEO analysis on large sites and added a way to rebuild list statistics while preserving queued work and saved SEO content.',
+				'Preserved manually written SEO fields when resetting AI-generated data, including edits to previously generated text.',
+				'Added optional natural title sorting for numbered entries so Article 2 can appear before Article 10.',
+				'Kept the last confirmed filter counts visible while SEO analysis updates and made it easier to clear a search within the current filter.',
+				'Improved detection of titles, descriptions and keywords supplied by All in One SEO, including values built from templates.',
+				'Preserved accented characters and emoji when saving SEO text on sites with older database connections.',
+				'Corrected preview links and translated SEO prefixes and suffixes when editing posts in another WPML language.',
+				'Added the generated field names to recent activity so you can see which metadata or media attributes changed.',
+				'Bug Fixes & Maintenance: Fixed 2 minor bugs affecting offer notifications and contact preference updates.',
+			),
+		),
 		array(
 			'date'      => '2026-11-23',
 			'version'   => '2.6.4',
@@ -766,6 +792,7 @@ function ai4seo_get_svg_tags(): array {
 		'arrow-up-right-from-square' => '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512"><!--!Font Awesome Free 6.5.2 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free Copyright 2024 Fonticons, Inc.--><path d="M320 0c-17.7 0-32 14.3-32 32s14.3 32 32 32h82.7L201.4 265.4c-12.5 12.5-12.5 32.8 0 45.3s32.8 12.5 45.3 0L448 109.3V192c0 17.7 14.3 32 32 32s32-14.3 32-32V32c0-17.7-14.3-32-32-32H320zM80 32C35.8 32 0 67.8 0 112V432c0 44.2 35.8 80 80 80H400c44.2 0 80-35.8 80-80V320c0-17.7-14.3-32-32-32s-32 14.3-32 32V432c0 8.8-7.2 16-16 16H80c-8.8 0-16-7.2-16-16V112c0-8.8 7.2-16 16-16H192c17.7 0 32-14.3 32-32s-14.3-32-32-32H80z"/></svg>',
 		'bars-sort'                  => '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 448 512"><!-- Font Awesome Free 6.7.2 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free Copyright 2025 Fonticons, Inc. --><path d="M0 96C0 78.3 14.3 64 32 64l384 0c17.7 0 32 14.3 32 32s-14.3 32-32 32L32 128C14.3 128 0 113.7 0 96zM0 256c0-17.7 14.3-32 32-32l253.44 0c17.7 0 32 14.3 32 32s-14.3 32-32 32L32 288c-17.7 0-32-14.3-32-32zM0 416c0 17.7 14.3 32 32 32l126.72 0c17.7 0 32-14.3 32-32s-14.3-32-32-32L32 384c-17.7 0-32 14.3-32 32z"/></svg>',
 		'betheme'                    => '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 50"><text x="5" y="40" font-size="60" font-family="Arial Black" font-weight="bold">Be</text></svg>',
+		'circle-exclamation'         => '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path fill-rule="evenodd" d="M12 1a11 11 0 1 0 0 22 11 11 0 0 0 0-22zm0 2a9 9 0 1 1 0 18 9 9 0 0 1 0-18zm-1 3h2v8h-2zm0 10h2v2h-2z"/></svg>',
 		'bolt'                       => '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 448 512"><!--!Font Awesome Free 6.5.2 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free Copyright 2024 Fonticons, Inc.--><path d="M349.4 44.6c5.9-13.7 1.5-29.7-10.6-38.5s-28.6-8-39.9 1.8l-256 224c-10 8.8-13.6 22.9-8.9 35.3S50.7 288 64 288H175.5L98.6 467.4c-5.9 13.7-1.5 29.7 10.6 38.5s28.6 8 39.9-1.8l256-224c10-8.8 13.6-22.9 8.9-35.3s-16.6-20.7-30-20.7H272.5L349.4 44.6z"/></svg>',
 		'caret-down'                 => '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 512"><!--!Font Awesome Free 6.5.2 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free Copyright 2024 Fonticons, Inc.--><path d="M160 352L0 192h320z"/></svg>',
 		'caret-up'                   => '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 512"><!--!Font Awesome Free 6.5.2 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free Copyright 2024 Fonticons, Inc.--><path d="M160 160L0 320h320z"/></svg>',
@@ -1699,6 +1726,7 @@ const AI4SEO_SETTING_DISABLED_ATTACHMENT_ATTRIBUTES_WPML_LANGUAGES            = 
 const AI4SEO_SETTING_DISABLED_TAXONOMY_TERMS                                  = 'disabled_taxonomy_terms';
 const AI4SEO_SETTING_EXCLUDE_POSTS_IF_ANY_DISABLED_TAXONOMY_TERM              = 'exclude_posts_if_any_disabled_taxonomy_term';
 const AI4SEO_SETTING_BULK_GENERATION_DURATION                                 = 'bulk_generation_duration';
+const AI4SEO_SETTING_NATURAL_TITLE_INDEX                                      = 'natural_title_index';
 const AI4SEO_SETTING_DISABLE_HEAVY_DB_OPERATIONS                              = 'disable_heavy_db_operations';
 const AI4SEO_SETTING_ENABLE_FRONTEND_CACHE_PURGE                              = 'enable_frontend_cache_purge';
 const AI4SEO_SETTING_DEEP_CONTEXT_SEARCH_FOR_IMAGES                           = 'deep_context_search_for_images';
@@ -1986,6 +2014,7 @@ const AI4SEO_AVAILABLE_GENERATION_LANGUAGE_OPTIONS = array(
 	'macedonian',
 	'maltese',
 	'norwegian',
+	'persian',
 	'polish',
 	'european portuguese',
 	'brazilian portuguese',
@@ -2078,6 +2107,7 @@ const AI4SEO_EXPORTABLE_SETTING_PAGE_SETTINGS = array(
 	AI4SEO_SETTING_DISABLED_TAXONOMY_TERMS,
 	AI4SEO_SETTING_EXCLUDE_POSTS_IF_ANY_DISABLED_TAXONOMY_TERM,
 	AI4SEO_SETTING_BULK_GENERATION_DURATION,
+	AI4SEO_SETTING_NATURAL_TITLE_INDEX,
 	AI4SEO_SETTING_DISABLE_HEAVY_DB_OPERATIONS,
 	AI4SEO_SETTING_ENABLE_FRONTEND_CACHE_PURGE,
 	AI4SEO_SETTING_DEEP_CONTEXT_SEARCH_FOR_IMAGES,
@@ -2224,6 +2254,7 @@ const AI4SEO_DEFAULT_SETTINGS = array(
 	AI4SEO_SETTING_ATTACHMENT_ATTRIBUTES_CUSTOM_INSTRUCTIONS => '',
 	AI4SEO_SETTING_ENABLE_RENDER_LEVEL_ALT_TEXT_INJECTION => false,
 	AI4SEO_SETTING_ENABLE_JS_ALT_TEXT_INJECTION           => false,
+	AI4SEO_SETTING_NATURAL_TITLE_INDEX                    => false,
 	AI4SEO_SETTING_DISABLE_HEAVY_DB_OPERATIONS            => false,
 	AI4SEO_SETTING_ENABLE_FRONTEND_CACHE_PURGE            => false,
 	AI4SEO_SETTING_DEEP_CONTEXT_SEARCH_FOR_IMAGES         => false,
@@ -3061,6 +3092,11 @@ function ai4seo_get_allowed_html_tags_and_attributes(): array {
 			'class'                                      => array(),
 			'style'                                      => array(),
 			'data-ai4seo-defer-status-filters'           => array(),
+			'data-ai4seo-count-scope'                    => array(),
+			'data-ai4seo-count-history'                  => array(),
+			'data-ai4seo-counts'                         => array(),
+			'data-ai4seo-refresh-counts'                 => array(),
+			'data-ai4seo-quality-fingerprint'            => array(),
 			'data-ai4seo-content-context'                => array(),
 			'data-ai4seo-post-type'                      => array(),
 			'data-ai4seo-filter-text'                    => array(),

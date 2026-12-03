@@ -2810,8 +2810,8 @@ function ai4seo_prepare_metadata_generation_content_data(
 		$post_content = $post_context;
 	}
 
-	// Classify the exact bounded value sent on the wire so RobHub's verification cannot disagree after sanitization.
-	$body_text              = ai4seo_mb_substr( sanitize_text_field( $body_text ), 0, 2350 );
+	// The tokenizer has already extracted plain text. Keep comparison signs intact.
+	$body_text              = ai4seo_mb_substr( $body_text, 0, 2350 );
 	$content_classification = ai4seo_classify_metadata_visible_content( $body_text );
 	$site_language          = ai4seo_get_language_long_version( ai4seo_get_wordpress_language_code(), '' );
 

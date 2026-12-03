@@ -613,22 +613,24 @@ function ai4seo_is_deferred_modal_loading_suspended_for_self_update(): bool {
  * @return void
  */
 function ai4seo_check_and_handle_plugin_update( bool $force = false ) {
-	if ( ! $force && ! ai4seo_singleton( __FUNCTION__ ) ) {
+	if ( ! $force && ! ai4seo_singleton( __FUNCTION__ . ai4seo_get_site_options_request_cache_scope() ) ) {
 		return;
 	}
 	$origin   = ai4seo_inspect_plugin_update_origin();
 	$progress = ai4seo_read_plugin_update_progress();
-	if ( null === $progress || 'newer' === $origin['status'] ) {
+	if ( null === $progress || 'newer' === $origin['status'] || 'history_read_failed' === $origin['reason']
+		|| version_compare( $progress['target'], AI4SEO_PLUGIN_VERSION_NUMBER, '>' ) ) {
 		return;
 	}
 	$post_state_storage = ai4seo_read_post_state_storage_status();
 	$title_order_state  = ai4seo_read_title_order_state();
 	if ( ! $force && AI4SEO_PLUGIN_VERSION_NUMBER === $origin['source'] && AI4SEO_PLUGIN_VERSION_NUMBER === $progress['target']
 		&& in_array( $post_state_storage['phase'] ?? '', array( 'active', 'legacy' ), true )
-		&& ( 'legacy' === ( $post_state_storage['phase'] ?? '' ) || ( 'ready' === ( $title_order_state['phase'] ?? '' )
+		&& ( 'legacy' === ( $post_state_storage['phase'] ?? '' ) || ! ai4seo_get_setting( AI4SEO_SETTING_NATURAL_TITLE_INDEX ) || ( 'ready' === ( $title_order_state['phase'] ?? '' )
 			&& ai4seo_title_order_signature() === $title_order_state['signature'] && $post_state_storage['generation'] === $title_order_state['source_generation'] ) )
 		&& 'completed' === ( $progress['steps']['initialization']['status'] ?? '' )
 		&& 'completed' === ( $progress['steps']['analysis_issue_inventory_v1']['status'] ?? '' )
+		&& 'completed' === ( $progress['steps']['aioseo_effective_coverage']['status'] ?? '' )
 		&& ! array_filter(
 			$progress['steps'],
 			static function ( array $step ): bool {
@@ -641,10 +643,10 @@ function ai4seo_check_and_handle_plugin_update( bool $force = false ) {
 	if ( 'fresh' === $origin['status'] && ! $welcome_ready ) {
 		return;
 	}
-	$ready = ai4seo_tidy_up( $origin['source'], $force, $origin['status'] );
+	$ready = ai4seo_tidy_up( $origin['source'], $force, $origin['status'], $origin['reason'] );
 	// Local background work remains independent of optional preferences and remote availability.
 	ai4seo_schedule_active_metadata_migration_v235_cron_job();
-	if ( ! $ready || ! in_array( $origin['status'], array( 'known', 'fresh' ), true ) ) {
+	if ( ! $ready || ! in_array( $origin['status'], array( 'known', 'fresh', 'recover' ), true ) ) {
 		return;
 	}
 	if ( AI4SEO_PLUGIN_VERSION_NUMBER === $origin['source'] ) {
@@ -660,6 +662,17 @@ function ai4seo_check_and_handle_plugin_update( bool $force = false ) {
 		if ( $current['status'] !== $origin['status'] || $current['source'] !== $origin['source'] ) {
 			return;
 		}
+		if ( 'recover' === $origin['status'] ) {
+			$verified = ai4seo_read_plugin_update_progress();
+			if ( ! $verified || AI4SEO_PLUGIN_VERSION_NUMBER !== $verified['target'] || 'completed' !== ( $verified['steps']['initialization']['status'] ?? '' ) ) {
+				return;
+			}
+			foreach ( ai4seo_get_bulk_generation_queue_contexts() as $context ) {
+				if ( ! ai4seo_is_plugin_update_context_ready( $context, true ) || 'ready' !== ai4seo_get_bulk_generation_context_readiness( $context, false )['status'] ) {
+					return;
+				}
+			}
+		}
 		$raw = $current['snapshot']['value'] ?? array();
 		$raw[ AI4SEO_ENVIRONMENTAL_VARIABLE_LAST_KNOWN_PLUGIN_VERSION ] = AI4SEO_PLUGIN_VERSION_NUMBER;
 		if ( ! ai4seo_is_database_advisory_lock_owned_by_current_connection( $lock )
@@ -669,6 +682,9 @@ function ai4seo_check_and_handle_plugin_update( bool $force = false ) {
 		ai4seo_read_all_environmental_variables( false );
 	} finally {
 		ai4seo_release_database_advisory_lock( $lock );
+	}
+	if ( 'recover' === $origin['status'] ) {
+		ai4seo_check_for_unfinished_posts_table_analysis_notification( true );
 	}
 	if ( $origin['source'] ) {
 		try {
@@ -881,30 +897,55 @@ function ai4seo_apply_required_setting_migration_values( array $setting_migratio
 /**
  * Function to clean up old version's options, variables etc. "Cleanup". "Clean_up", "Tidy-up"
  *
- * @param string $last_known_plugin_version The last known plugin version, used to determine which cleanup actions to perform.
- * @param bool   $force Whether to retry unresolved steps immediately.
- * @param string $origin_status Verified installation-history classification.
+ * @param string|null $last_known_plugin_version Explicit previous version, or null to resolve the current site's origin.
+ * @param bool        $force Whether to retry unresolved steps immediately.
+ * @param string      $origin_status Verified installation-history classification.
+ * @param string      $history_reason Diagnostic for an unreadable or absent marker.
  * @return bool True when every required update migration completed, false when the update must retry.
  */
-function ai4seo_tidy_up( string $last_known_plugin_version = AI4SEO_PLUGIN_VERSION_NUMBER, bool $force = false, string $origin_status = 'known' ): bool {
+function ai4seo_tidy_up( ?string $last_known_plugin_version = null, bool $force = false, string $origin_status = 'known', string $history_reason = 'history_unknown' ): bool {
+	if ( null === $last_known_plugin_version ) {
+		// Keep direct maintenance callers on the same verified path as Help and Reset.
+		ai4seo_check_and_handle_plugin_update( $force );
+		$progress = ai4seo_read_plugin_update_progress();
+		return AI4SEO_PLUGIN_VERSION_NUMBER === ( $progress['target'] ?? '' )
+			&& 'completed' === ( $progress['steps']['initialization']['status'] ?? '' )
+			&& AI4SEO_PLUGIN_VERSION_NUMBER === ai4seo_inspect_plugin_update_origin()['source'];
+	}
 	$lock = ai4seo_get_plugin_update_lock_name();
 	if ( ai4seo_is_database_advisory_lock_owned_by_current_connection( $lock ) || ! ai4seo_acquire_database_advisory_lock( $lock ) ) {
 		return false;
 	}
 	try {
-		$results                     = array();
-		$raw_settings                = ai4seo_read_plugin_update_settings();
-		$environment                 = ai4seo_get_raw_option_snapshot( AI4SEO_ENVIRONMENTAL_VARIABLES_OPTION_NAME );
-		$raw_environmental_variables = null !== $environment && is_array( $environment['value'] ) ? $environment['value'] : array();
-		$history_known               = in_array( $origin_status, array( 'known', 'fresh' ), true );
-		$results[]                   = ai4seo_run_plugin_update_step( 'analysis_issue_inventory_v1', 'ai4seo_initialize_analysis_issue_inventory', $force );
-		$results[]                   = ai4seo_run_plugin_update_step(
+		$results       = array();
+		$raw_settings  = ai4seo_read_plugin_update_settings();
+		$environment   = ai4seo_get_raw_option_snapshot( AI4SEO_ENVIRONMENTAL_VARIABLES_OPTION_NAME );
+		$recover       = 'recover' === $origin_status;
+		$history_known = $recover || in_array( $origin_status, array( 'known', 'fresh' ), true );
+		if ( $recover && 'recover' !== ai4seo_inspect_plugin_update_origin()['status'] ) {
+			return false;
+		}
+		// Publish the recovery identity first, so a target rollover or interrupted request keeps the evidence.
+		$history_ready = ai4seo_run_plugin_update_step(
 			'history',
-			static function () use ( $history_known ) {
-				return $history_known ? true : ai4seo_plugin_update_step_result( 'blocked', 'history_unknown' );
+			static function () use ( $history_known, $recover, $history_reason ) {
+				return ai4seo_plugin_update_step_result( $history_known ? 'completed' : 'blocked', $recover ? 'verify_site_data' : ( $history_known ? '' : $history_reason ) );
 			},
 			$force,
 			true
+		);
+		if ( $recover && ! $history_ready ) {
+			return false;
+		}
+		$results[] = $history_ready;
+		$results[] = ai4seo_run_plugin_update_step( 'analysis_issue_inventory_v1', 'ai4seo_initialize_analysis_issue_inventory', $force );
+		$results[] = ai4seo_run_plugin_update_step(
+			'aioseo_effective_coverage',
+			static function (): bool {
+				return ! ai4seo_is_plugin_or_theme_active( AI4SEO_THIRD_PARTY_PLUGIN_ALL_IN_ONE_SEO )
+					|| ai4seo_request_analysis_refresh( 'settings', true );
+			},
+			$force
 		);
 		// Optional preferences cannot stop compatibility work or rewrite an unreadable settings container.
 		ai4seo_run_plugin_update_step(
@@ -925,6 +966,8 @@ function ai4seo_tidy_up( string $last_known_plugin_version = AI4SEO_PLUGIN_VERSI
 		if ( ! $history_known ) {
 			return false;
 		}
+		// Make existing affixes available in WPML without waiting for a visit to the settings page.
+		ai4seo_run_plugin_update_step( 'wpml_metadata_affixes', 'ai4seo_register_wpml_metadata_affixes', $force );
 		$results[] = ai4seo_run_plugin_update_step(
 			'cache_invalidation',
 			static function (): bool {
@@ -957,7 +1000,8 @@ function ai4seo_tidy_up( string $last_known_plugin_version = AI4SEO_PLUGIN_VERSI
 				return null === $raw_settings ? ai4seo_plugin_update_step_result( 'blocked', 'settings_unreadable' )
 				: ai4seo_apply_plugin_update_setting_group( ai4seo_get_attachment_file_type_migration_values( $last_known_plugin_version, $raw_settings ), $raw_settings );
 			},
-			$force
+			$force,
+			$recover
 		);
 		$results[] = ai4seo_run_plugin_update_step(
 			'legacy_111',
@@ -1078,13 +1122,9 @@ function ai4seo_tidy_up( string $last_known_plugin_version = AI4SEO_PLUGIN_VERSI
 		);
 		$results[] = ai4seo_run_plugin_update_step(
 			'legacy_126',
-			static function () use ( $last_known_plugin_version ) {
+			static function () use ( $last_known_plugin_version, $recover ) {
 				// V1.2.6: Save various options into the new environmental variables option.
-				if ( $last_known_plugin_version && version_compare( $last_known_plugin_version, '1.2.6', '<' ) ) {
-					if ( ai4seo_get_option( '_ai4seo_robhub_last_credit_balance_check' ) !== false ) {
-						ai4seo_delete_option( '_ai4seo_robhub_last_credit_balance_check' );
-					}
-
+				if ( $recover || ( $last_known_plugin_version && version_compare( $last_known_plugin_version, '1.2.6', '<' ) ) ) {
 					$credit_source = ai4seo_get_raw_option_snapshot( '_ai4seo_robhub_credits_balance' );
 					if ( null === $credit_source ) {
 						return false;
@@ -1098,7 +1138,7 @@ function ai4seo_tidy_up( string $last_known_plugin_version = AI4SEO_PLUGIN_VERSI
 						}
 						$raw = $target['exists'] ? $target['value'] : array();
 						if ( array_key_exists( $api::ENVIRONMENTAL_VARIABLE_CREDITS_BALANCE, $raw ) && $value !== $raw[ $api::ENVIRONMENTAL_VARIABLE_CREDITS_BALANCE ] ) {
-							return false;
+							return ai4seo_plugin_update_step_result( 'blocked', 'verify:_ai4seo_robhub_credits_balance' );
 						}
 						if ( ! $api->apply_plugin_update_environmental_changes( $target, array( $api::ENVIRONMENTAL_VARIABLE_CREDITS_BALANCE => $value ) )
 						|| true !== ai4seo_compare_and_delete_option_snapshot( '_ai4seo_robhub_credits_balance', $credit_source ) ) {
@@ -1106,6 +1146,13 @@ function ai4seo_tidy_up( string $last_known_plugin_version = AI4SEO_PLUGIN_VERSI
 						}
 					}
 
+					if ( $recover ) {
+						// Evidence-based recovery does not need the version-specific removal of old diagnostics.
+						return true;
+					}
+					if ( ai4seo_get_option( '_ai4seo_robhub_last_credit_balance_check' ) !== false ) {
+						ai4seo_delete_option( '_ai4seo_robhub_last_credit_balance_check' );
+					}
 					if ( ai4seo_get_option( '_ai4seo_licence_key_shown' ) !== false ) {
 						ai4seo_delete_option( '_ai4seo_licence_key_shown' );
 					}
@@ -1133,96 +1180,30 @@ function ai4seo_tidy_up( string $last_known_plugin_version = AI4SEO_PLUGIN_VERSI
 
 				return true;
 			},
-			$force
+			$force,
+			$recover
 		);
 		$results[] = ai4seo_run_plugin_update_step(
 			'account_compatibility',
-			static function () use ( $last_known_plugin_version ): bool {
-				return ! $last_known_plugin_version || version_compare( $last_known_plugin_version, '2.0.0', '>=' ) || ai4seo_migrate_plugin_update_account_data();
+			static function () use ( $last_known_plugin_version, $recover ): bool {
+				return ( ! $recover && ( ! $last_known_plugin_version || version_compare( $last_known_plugin_version, '2.0.0', '>=' ) ) ) || ai4seo_migrate_plugin_update_account_data();
 			},
-			$force
+			$force,
+			$recover
 		);
 		$results[] = ai4seo_run_plugin_update_step(
 			'settings_200',
-			static function () use ( $last_known_plugin_version, $raw_settings, $raw_environmental_variables ) {
+			static function () use ( $last_known_plugin_version, $raw_settings, $recover ) {
 				if ( null === $raw_settings ) {
 					return ai4seo_plugin_update_step_result( 'blocked', 'settings_unreadable' );
 				}
-				$required_setting_migration_values = array();
-				// V2.0.0: Convert legacy automatic-generation preferences independently of account data.
-				if ( $last_known_plugin_version && version_compare( $last_known_plugin_version, '2.0.0', '<' ) ) {
-					foreach ( array( 'enabled_automated_generations', 'automated_generation_order', 'automated_generation_new_or_existing_filter' ) as $legacy_key ) {
-						if ( array_key_exists( $legacy_key, $raw_settings ) && ! is_array( $raw_settings[ $legacy_key ] ) ) {
-							return ai4seo_plugin_update_step_result( 'blocked', 'settings_unreadable' );
-						}
-					}
-
-					// V2.0.0: Settings migration
-					// enabled_automated_generations -> enabled_bulk_generation_post_types.
-					if ( isset( $raw_settings['enabled_automated_generations'] ) && is_array( $raw_settings['enabled_automated_generations'] ) ) {
-						$new_enabled_bulk_generation_post_types = array();
-
-						foreach ( $raw_settings['enabled_automated_generations'] as $this_post_type => $this_is_enabled ) {
-							$this_is_enabled = ai4seo_normalize_boolean_setting_value( AI4SEO_SETTING_ENABLE_EXTERNAL_METADATA_GENERATE_BUTTONS, $this_is_enabled );
-							if ( ! is_bool( $this_is_enabled ) ) {
-								return ai4seo_plugin_update_step_result( 'blocked', 'settings_unreadable' );
-							}
-							if ( $this_is_enabled ) {
-								$new_enabled_bulk_generation_post_types[] = $this_post_type;
-							}
-						}
-
-						if ( $new_enabled_bulk_generation_post_types ) {
-							$required_setting_migration_values[ AI4SEO_SETTING_ENABLED_BULK_GENERATION_POST_TYPES ] = $new_enabled_bulk_generation_post_types;
-						}
-					}
-
-					// automated_generation_order (array) -> bulk_generation_order (string).
-					if ( isset( $raw_settings['automated_generation_order'] ) && is_array( $raw_settings['automated_generation_order'] ) ) {
-						// get first element of the array, set it as the new value.
-						if ( count( $raw_settings['automated_generation_order'] ) >= 1 ) {
-							$new_bulk_generation_order = reset( $raw_settings['automated_generation_order'] );
-
-							if ( $new_bulk_generation_order ) {
-								$required_setting_migration_values[ AI4SEO_SETTING_BULK_GENERATION_ORDER ] = $new_bulk_generation_order;
-							}
-						}
-					}
-
-					// automated_generation_new_or_existing_filter (array) -> bulk_generation_new_or_existing_filter (string).
-					if ( isset( $raw_settings['automated_generation_new_or_existing_filter'] ) && is_array( $raw_settings['automated_generation_new_or_existing_filter'] ) ) {
-						// get first element of the array, set it as the new value.
-						if ( count( $raw_settings['automated_generation_new_or_existing_filter'] ) >= 1 ) {
-							$new_bulk_generation_new_or_existing_filter = reset( $raw_settings['automated_generation_new_or_existing_filter'] );
-
-							if ( $new_bulk_generation_new_or_existing_filter ) {
-								$required_setting_migration_values[ AI4SEO_SETTING_BULK_GENERATION_NEW_OR_EXISTING_FILTER ] = $new_bulk_generation_new_or_existing_filter;
-							}
-						}
-					}
-
-					// automated_generation_new_or_existing_filter_reference_times (array) -> bulk_generation_new_or_existing_filter_reference_time (string)
-					// environmental variable.
-					if ( isset( $raw_environmental_variables['automated_generation_new_or_existing_filter_reference_times'] ) && is_array( $raw_environmental_variables['automated_generation_new_or_existing_filter_reference_times'] ) ) {
-						// get first element of the array, set it as the new value.
-						if ( count( $raw_environmental_variables['automated_generation_new_or_existing_filter_reference_times'] ) >= 1 ) {
-							$new_bulk_generation_new_or_existing_filter_reference_time = reset( $raw_environmental_variables['automated_generation_new_or_existing_filter_reference_times'] );
-
-							if ( $new_bulk_generation_new_or_existing_filter_reference_time ) {
-								if ( ! ai4seo_update_environmental_variable( AI4SEO_ENVIRONMENTAL_VARIABLE_BULK_GENERATION_NEW_OR_EXISTING_FILTER_REFERENCE_TIME, $new_bulk_generation_new_or_existing_filter_reference_time ) ) {
-									return false;
-								}
-							}
-						}
-					}
-				}
-
-				if ( ! ai4seo_apply_plugin_update_setting_group( $required_setting_migration_values, $raw_settings ) ) {
-					return ai4seo_plugin_update_step_result( 'blocked', 'settings_not_committed' );
+				if ( $recover || ( $last_known_plugin_version && version_compare( $last_known_plugin_version, '2.0.0', '<' ) ) ) {
+					return ai4seo_migrate_autopilot_update_preferences( $raw_settings, $recover );
 				}
 				return true;
 			},
-			$force
+			$force,
+			$recover
 		);
 		$results[] = ai4seo_run_plugin_update_step(
 			'legacy_210',
@@ -1259,12 +1240,18 @@ function ai4seo_tidy_up( string $last_known_plugin_version = AI4SEO_PLUGIN_VERSI
 		);
 		$results[] = ai4seo_run_plugin_update_step(
 			'settings_220',
-			static function () use ( $last_known_plugin_version, $raw_settings ) {
+			static function () use ( $last_known_plugin_version, $raw_settings, $recover ) {
 				if ( null === $raw_settings ) {
 					return ai4seo_plugin_update_step_result( 'blocked', 'settings_unreadable' );
 				}
 				$required_setting_migration_values = array();
-				if ( $last_known_plugin_version && version_compare( $last_known_plugin_version, '2.2.0', '<' ) ) {
+				if ( $recover && array_key_exists( AI4SEO_SETTING_VISIBLE_META_TAGS, $raw_settings ) && ! array_key_exists( AI4SEO_SETTING_ACTIVE_META_TAGS, $raw_settings ) ) {
+					$fields = $raw_settings[ AI4SEO_SETTING_VISIBLE_META_TAGS ];
+					if ( ! ai4seo_validate_setting_value( AI4SEO_SETTING_ACTIVE_META_TAGS, $fields ) ) {
+						return ai4seo_plugin_update_step_result( 'blocked', 'verify:' . AI4SEO_SETTING_VISIBLE_META_TAGS );
+					}
+					$required_setting_migration_values[ AI4SEO_SETTING_ACTIVE_META_TAGS ] = $fields ? $fields : array( 'meta-title', 'meta-description', 'facebook-title', 'facebook-description' );
+				} elseif ( $last_known_plugin_version && version_compare( $last_known_plugin_version, '2.2.0', '<' ) ) {
 					// handle default visible meta tags setting change to new active meta tags setting.
 					if ( ! isset( $raw_settings[ AI4SEO_SETTING_VISIBLE_META_TAGS ] ) || ! $raw_settings[ AI4SEO_SETTING_VISIBLE_META_TAGS ] ) {
 						// old default value for visible meta tags.
@@ -1281,12 +1268,13 @@ function ai4seo_tidy_up( string $last_known_plugin_version = AI4SEO_PLUGIN_VERSI
 					$required_setting_migration_values[ AI4SEO_SETTING_METADATA_FALLBACK_TWITTER_DESCRIPTION ] = 'facebook-description';
 				}
 
-				if ( ! ai4seo_apply_plugin_update_setting_group( $required_setting_migration_values, $raw_settings ) ) {
+				if ( ! ai4seo_apply_plugin_update_setting_group( $required_setting_migration_values, $raw_settings, $recover ? array( AI4SEO_SETTING_VISIBLE_META_TAGS ) : array() ) ) {
 					return ai4seo_plugin_update_step_result( 'blocked', 'settings_not_committed' );
 				}
 				return true;
 			},
-			$force
+			$force,
+			$recover
 		);
 		$results[] = ai4seo_run_plugin_update_step(
 			'settings_235',
@@ -1375,6 +1363,28 @@ function ai4seo_tidy_up( string $last_known_plugin_version = AI4SEO_PLUGIN_VERSI
 			},
 			$force
 		);
+
+		$queue_verification_pending = false;
+		$progress                   = ai4seo_read_plugin_update_progress();
+		if ( $recover || isset( $progress['steps']['recovery_metadata'] ) || isset( $progress['steps']['recovery_attachment_attributes'] ) ) {
+			foreach ( ai4seo_get_bulk_generation_queue_contexts() as $context ) {
+				$queue_ready = ai4seo_run_plugin_update_step(
+					'recovery_' . $context,
+					static function () use ( $context ) {
+						return ai4seo_verify_autopilot_update_data( $context );
+					},
+					$force,
+					true
+				);
+				$progress    = ai4seo_read_plugin_update_progress();
+				if ( ! $queue_ready && 'verify:status_storage_migration' === ( $progress['steps'][ 'recovery_' . $context ]['reason'] ?? '' ) ) {
+					// Let the storage batch below advance, then verify the owning store on the next pass.
+					$queue_verification_pending = true;
+				} else {
+					$results[] = $queue_ready;
+				}
+			}
+		}
 		if ( ! in_array( false, $results, true ) ) {
 			$results[] = ai4seo_run_plugin_update_step(
 				'post_state_storage_v1',
@@ -1392,7 +1402,7 @@ function ai4seo_tidy_up( string $last_known_plugin_version = AI4SEO_PLUGIN_VERSI
 				ai4seo_schedule_background_job_checked( AI4SEO_TITLE_ORDER_CRON_HOOK, 20 );
 			}
 		}
-		return ! in_array( false, $results, true ) && ai4seo_run_plugin_update_step(
+		return ! $queue_verification_pending && ! in_array( false, $results, true ) && ai4seo_run_plugin_update_step(
 			'initialization',
 			static function (): bool {
 				return true;

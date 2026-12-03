@@ -309,6 +309,9 @@ class Ai4Seo_RobHubApiCommunicator {
 	 */
 	private const CREDIT_SETTLEMENT_ERROR_CODE = 26060826;
 
+	/** The account preferences changed after the administrator loaded the form. */
+	public const PREFERENCE_REVISION_CONFLICT_ERROR_CODE = 5092714;
+
 	/**
 	 * Billing failures that should halt coordinated generation for the current request.
 	 *
@@ -466,6 +469,7 @@ class Ai4Seo_RobHubApiCommunicator {
 	private array $non_retriable_error_codes = array(
 		self::INSUFFICIENT_CREDITS_ERROR_CODE, // No more credits.
 		self::CREDIT_SETTLEMENT_ERROR_CODE, // Credits settlement failed.
+		self::PREFERENCE_REVISION_CONFLICT_ERROR_CODE,
 		76102426, // Invalid generation profile; retrying the same request cannot fix it.
 		77102426, // Generation profiles are not available on this server yet.
 		78102426, // Master review could not confirm a result; do not repeat the paid pipeline automatically.
@@ -5532,6 +5536,16 @@ class Ai4Seo_RobHubApiCommunicator {
 	 */
 	public function deep_sanitize_for_endpoint( $data, string $endpoint, string $sanitize_value_function_name = 'sanitize_text_field', array $path = array() ) {
 		if ( ! is_array( $data ) ) {
+			// Both request passes must preserve the exact text used to calculate the metadata metrics.
+			if (
+				'ai4seo/generate-all-metadata' === $endpoint
+				&& array( 'content_analysis', 'body_text' ) === $path
+				&& is_string( $data )
+				&& in_array( $sanitize_value_function_name, array( 'sanitize_text_field', 'html_entity_decode' ), true )
+			) {
+				return $data;
+			}
+
 			// JSON null is not HTML. Preserve optional response fields for their owning validators,
 			// including registered HTML paths, without changing request sanitization or string helpers.
 			if ( null === $data && 'ai4seo_wp_kses' === $sanitize_value_function_name ) {

@@ -139,7 +139,7 @@ function ai4seo_get_metadata_editor_preview_context( int $post_id, array $metada
 	// Resolve immutable WordPress context once for every platform preview in this workspace.
 	$taxonomy_proxy   = ai4seo_is_taxonomy_proxy( $post_id );
 	$taxonomy_context = $taxonomy_proxy ? ai4seo_get_taxonomy_proxy_editor_context( $post_id ) : null;
-	$post_url         = $taxonomy_proxy ? ( is_wp_error( $taxonomy_context ) ? '' : $taxonomy_context['archive_url'] ) : get_permalink( $post_id );
+	$post_url         = $taxonomy_proxy ? ( is_wp_error( $taxonomy_context ) ? '' : $taxonomy_context['archive_url'] ) : ai4seo_get_metadata_editor_post_permalink( $post_id );
 	$featured_image   = $taxonomy_proxy ? '' : get_the_post_thumbnail_url( $post_id, 'large' );
 	$fallback_sources = $taxonomy_proxy ? array(
 		'post-title'   => is_wp_error( $taxonomy_context ) ? '' : wp_strip_all_tags( $taxonomy_context['name'] ),
@@ -151,10 +151,13 @@ function ai4seo_get_metadata_editor_preview_context( int $post_id, array $metada
 		'content'      => ai4seo_get_metadata_fallback_post_content( $post_id ),
 	);
 	$site_url         = home_url( '/' );
-	$site_domain      = wp_parse_url( $site_url, PHP_URL_HOST );
-	$site_domain      = is_string( $site_domain ) ? $site_domain : '';
 	$post_url         = is_string( $post_url ) ? $post_url : '';
-	$featured_image   = is_string( $featured_image ) ? $featured_image : '';
+	$site_domain      = wp_parse_url( $post_url, PHP_URL_HOST );
+	if ( ! is_string( $site_domain ) || '' === $site_domain ) {
+		$site_domain = wp_parse_url( $site_url, PHP_URL_HOST );
+	}
+	$site_domain    = is_string( $site_domain ) ? $site_domain : '';
+	$featured_image = is_string( $featured_image ) ? $featured_image : '';
 
 	// Keep the client context presentation-only; live form controls remain authoritative for saving.
 	return array(
@@ -591,11 +594,11 @@ function ai4seo_read_active_metadata_by_post_ids( array $post_ids, bool $active_
 			continue;
 		}
 
-		// One extra byte or row lets classification reject overflow instead of accepting truncated data.
+		// Return text in the connection charset. Oversized text becomes invalid JSON for this post; SQL NULL stays NULL.
 		$this_query = ai4seo_prepare_database_query(
-			'SELECT meta_id, post_id, meta_key, LEFT(BINARY meta_value, {{byte_limit}}) AS meta_value FROM {{postmeta_table}} WHERE BINARY meta_key = BINARY {{meta_key}} AND post_id IN ({{post_ids}}) ORDER BY meta_id ASC LIMIT {{row_limit}}',
+			'SELECT meta_id, post_id, meta_key, CASE WHEN OCTET_LENGTH(meta_value) <= {{byte_limit}} THEN meta_value ELSE LEFT(meta_value, 0) END AS meta_value FROM {{postmeta_table}} WHERE BINARY meta_key = BINARY {{meta_key}} AND post_id IN ({{post_ids}}) ORDER BY meta_id ASC LIMIT {{row_limit}}',
 			array(
-				'byte_limit'     => ai4seo_database_scalar_binding( '%d', AI4SEO_ACTIVE_METADATA_MAX_ROW_BYTES + 1 ),
+				'byte_limit'     => ai4seo_database_scalar_binding( '%d', AI4SEO_ACTIVE_METADATA_MAX_ROW_BYTES ),
 				'postmeta_table' => ai4seo_database_identifier_binding( 'table.postmeta' ),
 				// phpcs:ignore WordPress.DB.SlowDBQuery.slow_db_query_meta_key -- This is an equality lookup for one fixed plugin key, bounded by a chunked post-ID list and ordered by the primary meta ID.
 				'meta_key'       => ai4seo_database_scalar_binding( '%s', AI4SEO_POST_META_ACTIVE_METADATA_META_KEY ),
@@ -1039,7 +1042,7 @@ function ai4seo_delete_owned_active_metadata_postmeta_row(
 		WHERE `meta_id` = {{meta_id}}
 		AND `post_id` = {{post_id}}
 		AND BINARY `meta_key` = BINARY {{meta_key}}
-		AND BINARY `meta_value` = BINARY {{meta_value}}
+		AND BINARY CONVERT(`meta_value` USING utf8mb4) = BINARY CONVERT({{meta_value}} USING utf8mb4)
 		LIMIT {{row_limit}}',
 		array(
 			'postmeta_table' => ai4seo_database_identifier_binding( 'table.postmeta' ),
@@ -2300,7 +2303,7 @@ function ai4seo_read_third_party_seo_plugin_metadata_by_post_ids( $third_party_p
 
 	// workaround for All in One SEO.
 	if ( AI4SEO_THIRD_PARTY_PLUGIN_ALL_IN_ONE_SEO === $third_party_plugin_name ) {
-		return ai4seo_read_all_in_one_seo_metadata_by_post_ids( $post_ids, $read_succeeded, $analysis_issues );
+		return ai4seo_read_effective_all_in_one_seo_metadata( $post_ids, $read_succeeded, $analysis_issues );
 	}
 
 	$third_party_seo_plugin_details = ai4seo_get_third_party_seo_plugin_details();
@@ -2965,6 +2968,164 @@ function ai4seo_read_all_in_one_seo_metadata_by_post_ids( array $post_ids, ?bool
 
 	$read_succeeded = true;
 	return $third_party_seo_plugins_metadata;
+}
+
+
+/**
+ * Read AIOSEO's analysis keyphrase and its separate list of published keywords.
+ * Older posts may still have the focus phrase in the legacy JSON column.
+ *
+ * @param array $post_ids Normalized post IDs.
+ * @return array|null Keyword rows indexed by post ID, or null on an unreadable batch.
+ */
+function ai4seo_read_all_in_one_seo_keyword_rows( array $post_ids ): ?array {
+	global $wpdb;
+
+	$rows     = array();
+	$template = defined( 'AIOSEO_VERSION' ) && version_compare( AIOSEO_VERSION, '5.0.0', '>=' )
+		? 'SELECT post_id, focus_keyword, keyphrases, keywords FROM {{aioseo_table}} WHERE post_id IN ({{post_ids}})'
+		: 'SELECT post_id, keyphrases, keywords FROM {{aioseo_table}} WHERE post_id IN ({{post_ids}})';
+
+	foreach ( array_chunk( $post_ids, ai4seo_get_database_chunk_size() ) as $chunk ) {
+		$query = ai4seo_prepare_database_query(
+			$template,
+			array(
+				'aioseo_table' => ai4seo_database_identifier_binding( 'table.aioseo_posts' ),
+				'post_ids'     => ai4seo_database_list_binding( '%d', $chunk ),
+			)
+		);
+		if ( false === $query ) {
+			return null;
+		}
+
+		// phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared,WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching -- Bounded provider-owned rows can change independently of SOOZ.
+		$result = $wpdb->get_results( $query, ARRAY_A );
+		if ( $wpdb->last_error || ! is_array( $result ) ) {
+			return null;
+		}
+		foreach ( $result as $row ) {
+			$post_id = ai4seo_normalize_database_id( $row['post_id'] ?? null );
+			if ( false === $post_id || isset( $rows[ $post_id ] ) ) {
+				return null;
+			}
+
+			$focus = $row['focus_keyword'] ?? '';
+			if ( '' === $focus && ! empty( $row['keyphrases'] ) ) {
+				$legacy = json_decode( $row['keyphrases'], true );
+				if ( JSON_ERROR_NONE !== json_last_error() ) {
+					return null;
+				}
+				$focus = $legacy['focus']['keyphrase'] ?? '';
+			}
+			if ( ! is_string( $focus ) ) {
+				return null;
+			}
+			$rows[ $post_id ] = array(
+				'focus-keyphrase' => sanitize_text_field( $focus ),
+				'keywords'        => $row['keywords'] ?? '',
+			);
+		}
+	}
+	return $rows;
+}
+
+/**
+ * Enrich stored fields for the editor, coverage and generation reads. Sync writes
+ * continue to compare the literal provider row. Every resolver uses the target
+ * post ID, including list, AJAX and cron requests without a singular query.
+ *
+ * @param array      $post_ids Post IDs.
+ * @param bool|null  $read_succeeded Receives whether the provider could be read.
+ * @param array|null $analysis_issues Optional field conflict diagnostics.
+ * @return array Available provider metadata indexed by post ID.
+ */
+function ai4seo_read_effective_all_in_one_seo_metadata( array $post_ids, ?bool &$read_succeeded, ?array &$analysis_issues ): array {
+	$rows = ai4seo_read_all_in_one_seo_metadata_by_post_ids( $post_ids, $read_succeeded, $analysis_issues );
+	if ( ! $read_succeeded || ! function_exists( 'aioseo' ) ) {
+		return $rows;
+	}
+	$read_succeeded = false;
+	$keyword_rows   = ai4seo_read_all_in_one_seo_keyword_rows( $post_ids );
+	if ( null === $keyword_rows ) {
+		return array();
+	}
+
+	try {
+		$api            = aioseo();
+		$use_keywords   = $api->options->searchAppearance->advanced->useKeywords;
+		$use_tags       = $use_keywords && $api->options->searchAppearance->advanced->useTagsForMetaKeywords;
+		$use_categories = $use_keywords && $api->options->searchAppearance->advanced->useCategoriesForMetaKeywords;
+
+		// phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- AIOSEO owns the option property names.
+		$auto_description = ! in_array( 'autogenerateDescriptions', (array) $api->internalOptions->deprecatedOptions, true )
+			|| $api->options->deprecated->searchAppearance->advanced->autogenerateDescriptions;
+		$resolve_field    = static function ( string $value, int $post_id ) use ( $api ): string {
+			return '' === $value ? '' : sanitize_text_field( $api->tags->replaceTags( $value, $post_id ) );
+		};
+
+		_prime_post_caches( $post_ids, true, false );
+		foreach ( $post_ids as $post_id ) {
+			$post = get_post( $post_id );
+			if ( ! $post ) {
+				continue;
+			}
+			$fields = $rows[ $post_id ] ?? array();
+			// Resolve defaults without loading an AIOSEO post model, which may migrate its storage on read.
+			$fields['meta-title'] = $resolve_field( $fields['meta-title'] ?? '', $post_id );
+			if ( '' === $fields['meta-title'] ) {
+				$fields['meta-title'] = $resolve_field( $api->meta->title->getPostTypeTitle( $post->post_type ), $post_id );
+			}
+			if ( '' === $fields['meta-title'] ) {
+				$fields['meta-title'] = sanitize_text_field( get_the_title( $post ) . ' - ' . get_bloginfo( 'name' ) );
+			}
+
+			$fields['meta-description'] = $resolve_field( $fields['meta-description'] ?? '', $post_id );
+			if ( '' === $fields['meta-description'] && $auto_description ) {
+				$fields['meta-description'] = $resolve_field( $api->meta->description->getPostTypeDescription( $post->post_type ), $post_id );
+			}
+			if ( '' === $fields['meta-description'] && $auto_description && ! post_password_required( $post ) ) {
+				$fields['meta-description'] = $post->post_excerpt;
+				// phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedHooknameFound -- Honor the provider's existing content fallback policy.
+				if ( '' === $fields['meta-description'] && $post->post_content && apply_filters( 'aioseo_generate_descriptions_from_content', true, array( $post ) ) ) {
+					$fields['meta-description'] = $api->helpers->getDescriptionFromContent( $post );
+				}
+				$fields['meta-description'] = sanitize_text_field( $fields['meta-description'] );
+			}
+			$fields['focus-keyphrase'] = $keyword_rows[ $post_id ]['focus-keyphrase'] ?? '';
+			$fields['keywords']        = '';
+			if ( $use_keywords ) {
+				$raw_keywords = $keyword_rows[ $post_id ]['keywords'] ?? '';
+				$entries      = '' === $raw_keywords ? array() : json_decode( $raw_keywords );
+				if ( ! is_array( $entries ) && ( null !== $entries || JSON_ERROR_NONE !== json_last_error() ) ) {
+					return array();
+				}
+				$keywords = array();
+				foreach ( $entries ?? array() as $entry ) {
+					$value = is_object( $entry ) ? ( $entry->value ?? null ) : $entry;
+					if ( ! is_string( $value ) ) {
+						return array();
+					}
+					$keywords[] = trim( $value );
+				}
+				if ( $use_tags ) {
+					$keywords = array_merge( $keywords, $api->helpers->getAllTags( $post_id ) );
+				}
+				if ( $use_categories && 'page' !== $post->post_type ) {
+					$keywords = array_merge( $keywords, $api->helpers->getAllCategories( $post_id ) );
+				}
+				// Older AIOSEO releases expose the list formatter but keep prepareKeywords() protected.
+				$fields['keywords'] = is_callable( array( $api->meta->keywords, 'prepareKeywords' ) )
+					? $api->meta->keywords->prepareKeywords( $keywords )
+					: sanitize_text_field( $api->meta->keywords->getUniqueKeywords( $keywords ) );
+			}
+			$rows[ $post_id ] = $fields;
+		}
+	} catch ( Throwable $throwable ) {
+		return array();
+	}
+
+	$read_succeeded = true;
+	return $rows;
 }
 
 
@@ -5880,7 +6041,7 @@ function ai4seo_compare_and_swap_postmeta_row( int $meta_id, int $post_id, strin
 		WHERE meta_id = {{meta_id}}
 		AND post_id = {{post_id}}
 		AND BINARY meta_key = BINARY {{meta_key}}
-		AND BINARY meta_value = BINARY {{previous_meta_value}}
+		AND BINARY CONVERT(meta_value USING utf8mb4) = BINARY CONVERT({{previous_meta_value}} USING utf8mb4)
 		LIMIT {{row_limit}}',
 		array(
 			'postmeta_table'         => ai4seo_database_identifier_binding( 'table.postmeta' ),
@@ -6023,7 +6184,7 @@ function ai4seo_delete_owned_third_party_postmeta_row(
 		WHERE meta_id = {{meta_id}}
 		AND post_id = {{post_id}}
 		AND BINARY meta_key = BINARY {{meta_key}}
-		AND BINARY meta_value = BINARY {{meta_value}}
+		AND BINARY CONVERT(meta_value USING utf8mb4) = BINARY CONVERT({{meta_value}} USING utf8mb4)
 		LIMIT {{row_limit}}',
 		array(
 			'postmeta_table' => ai4seo_database_identifier_binding( 'table.postmeta' ),

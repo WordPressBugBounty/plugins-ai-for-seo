@@ -180,8 +180,12 @@ function ai4seo_read_post_state_export_packet( array $group, int $after ): ?arra
 			'after' => $after,
 			'limit' => ai4seo_post_state_batch_size(),
 		);
-		$rows   = ai4seo_post_state_query(
-			'SELECT membership_id AS row_id,post_id FROM {{memberships}} FORCE INDEX (' . ( '' === $group['type'] ? 'queue_page' : 'type_page' ) . ') WHERE area={{area}} AND generation={{generation}} AND bucket={{bucket}}'
+		$state  = ai4seo_read_post_state_storage_status();
+		if ( null === $state ) {
+			return null;
+		}
+		$rows = ai4seo_post_state_query(
+			'SELECT membership_id AS row_id,post_id FROM ' . ai4seo_membership_relation( $state, $values ) . ' m WHERE area={{area}} AND generation={{generation}} AND bucket={{bucket}}'
 				. ( '' !== $group['type'] ? ' AND post_type={{type}}' : '' ) . ' AND membership_id>{{after}} ORDER BY membership_id LIMIT {{limit}}',
 			$values,
 			true
@@ -507,7 +511,7 @@ function ai4seo_verify_post_state_export_summary_companions( array $state ): boo
 function ai4seo_export_post_state_to_legacy_options( float $budget_seconds = 2.0 ): array {
 	global $wpdb;
 	$state = ai4seo_read_post_state_storage_status();
-	if ( null === $state || ! in_array( $state['phase'] ?? '', array( 'active', 'export_wait', 'export', 'legacy' ), true ) ) {
+	if ( null === $state || isset( $state['compact_copy'] ) || isset( $state['resetting_analysis'] ) || ! in_array( $state['phase'] ?? '', array( 'active', 'export_wait', 'export', 'legacy' ), true ) ) {
 		return ai4seo_plugin_update_step_result( 'blocked', 'export_storage_unavailable' );
 	}
 	if ( 'legacy' === $state['phase'] ) {
@@ -592,7 +596,8 @@ function ai4seo_export_post_state_to_legacy_options( float $budget_seconds = 2.0
 							$reason = 'export_verification_failed';
 							return false;
 						}
-						$next           = $current;
+						$next = $current;
+						unset( $next['compact'] );
 						$next['phase']  = 'legacy';
 						$next['export'] = array();
 						return ai4seo_save_post_state_storage_status( $current, $next );

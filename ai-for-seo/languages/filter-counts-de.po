@@ -1,0 +1,14 @@
+msgid ""
+msgstr ""
+"Language: de_DE\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Plural-Forms: nplurals=2; plural=(n != 1);\n"
+
+msgid "Updating…"
+msgstr "Wird aktualisiert …"
+
+msgid "Last confirmed count. This value is being updated in the background."
+msgstr "Zuletzt bestätigter Wert. Die Anzahl wird im Hintergrund aktualisiert."
+
+msgid "About this count"
+msgstr "Hinweis zur Filterzahl"

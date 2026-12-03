@@ -93,6 +93,24 @@ function ai4seo_get_option( string $option_name, $default = false, bool $use_dir
 
 
 /**
+ * Builds the snapshot for an option that has no stored row.
+ *
+ * @param string $option_name Exact option name.
+ * @return array Snapshot of the missing option.
+ */
+function ai4seo_build_missing_raw_option_snapshot( string $option_name ): array {
+	return array(
+		'exists'      => false,
+		'option_id'   => 0,
+		'option_name' => $option_name,
+		'raw_value'   => '',
+		'value'       => null,
+		'autoload'    => '',
+	);
+}
+
+
+/**
  * Reads one option row with the exact bytes required for compare-and-swap writes.
  *
  * @param string $option_name Exact option name.
@@ -129,14 +147,7 @@ function ai4seo_get_raw_option_snapshot( string $option_name ): ?array {
 	}
 
 	if ( null === $option_snapshot ) {
-		return array(
-			'exists'      => false,
-			'option_id'   => 0,
-			'option_name' => $option_name,
-			'raw_value'   => '',
-			'value'       => null,
-			'autoload'    => '',
-		);
+		return ai4seo_build_missing_raw_option_snapshot( $option_name );
 	}
 
 	if (
@@ -208,14 +219,7 @@ function ai4seo_get_raw_option_snapshots( array $option_names ): ?array {
 		}
 
 		$option_name_lookup[ $option_name ] = true;
-		$option_snapshots[ $option_name ]   = array(
-			'exists'      => false,
-			'option_id'   => 0,
-			'option_name' => $option_name,
-			'raw_value'   => '',
-			'value'       => null,
-			'autoload'    => '',
-		);
+		$option_snapshots[ $option_name ]   = ai4seo_build_missing_raw_option_snapshot( $option_name );
 	}
 
 	try {
@@ -4183,6 +4187,11 @@ function ai4seo_claim_post_id_for_processing_state(
 
 		if ( ai4seo_is_post_state_storage_paused() ) {
 			return false;
+		}
+		$storage = ai4seo_read_post_state_storage_status();
+		if ( 'active' === ( $storage['phase'] ?? '' ) && empty( $storage['compact'] ) && ! isset( $storage['compact_copy'] ) && 'waiting_for_active_claims' === ( ai4seo_read_index_maintenance()['reason'] ?? '' ) ) {
+			// Existing claims finish through their normal release path before the copy starts.
+			return true;
 		}
 		// Both ownership predicates must come from authoritative snapshots read inside the same fence.
 		$pending_snapshot    = ai4seo_read_post_state_candidate_snapshot( $pending_option_name, array( $post_id ) );

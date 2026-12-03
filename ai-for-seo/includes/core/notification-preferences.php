@@ -108,12 +108,27 @@ function ai4seo_should_show_notification( string $index, array $notification = a
 	return 'required' === $category || (bool) ai4seo_get_setting( AI4SEO_SETTING_SHOW_OTHER_NOTIFICATIONS );
 }
 
+/**
+ * A rejected request belongs only to the account that queued it.
+ *
+ * @param mixed $state Stored notification synchronization state.
+ */
+function ai4seo_has_account_notification_conflict( $state ): bool {
+	return ! empty( $state['conflict'] ) && ! empty( $state['pending'] )
+		&& ( $state['account'] ?? '' ) === ai4seo_get_notification_preferences_account();
+}
+
 /** Render the always-available notification section in the Account form. */
 function ai4seo_render_notification_preferences(): void {
 	if ( ! ai4seo_can_administer_plugin() ) {
 		return;
 	}
-	$values = ai4seo_get_notification_preferences();
+	$values    = ai4seo_get_notification_preferences();
+	$state     = ai4seo_read_environmental_variable( AI4SEO_ENVIRONMENTAL_VARIABLE_NOTIFICATION_PREFERENCES );
+	$pending   = ( $state['account'] ?? '' ) === ai4seo_get_notification_preferences_account() && ! empty( $state['pending'] );
+	$conflict  = ai4seo_has_account_notification_conflict( $state );
+	$data      = $conflict ? ai4seo_get_activation_data( true ) : array();
+	$can_retry = 'v2' === ( $data['capability'] ?? '' ) && ( $data['preferences']['preferences_revision'] ?? 0 ) > $state['pending']['expected_revision'];
 	echo '<hr class="ai4seo-form-item-divider"><div class="ai4seo-form-item ai4seo-notification-preferences">';
 	echo '<span class="ai4seo-form-item-label">' . esc_html__( 'Notifications', 'ai-for-seo' ) . ':</span><div class="ai4seo-form-item-input-wrapper">';
 	echo '<input type="hidden" name="ai4seo_notification_original" value="' . esc_attr( wp_json_encode( $values ) ) . '">';
@@ -121,6 +136,9 @@ function ai4seo_render_notification_preferences(): void {
 	foreach ( ai4seo_get_notification_preference_labels() as $key => $label ) {
 		echo '<div class="ai4seo-notification-preference"><span class="ai4seo-label-with-tooltip">';
 		echo '<label for="ai4seo-' . esc_attr( $key ) . '">' . esc_html( $label ) . '</label>';
+		if ( $can_retry && in_array( $key, array( AI4SEO_SETTING_SHOW_ADMIN_OFFERS, AI4SEO_SETTING_SHOW_PLUGIN_OFFERS ), true ) ) {
+			echo ' <small>' . ( ! empty( $data['preferences'][ $key ] ) ? esc_html__( 'Currently enabled on the account', 'ai-for-seo' ) : esc_html__( 'Currently disabled on the account', 'ai-for-seo' ) ) . '</small>';
+		}
 		if ( AI4SEO_SETTING_SHOW_OTHER_NOTIFICATIONS === $key ) {
 			ai4seo_echo_wp_kses(
 				ai4seo_get_icon_with_tooltip_tag(
@@ -133,14 +151,15 @@ function ai4seo_render_notification_preferences(): void {
 		}
 		echo '</span><input type="checkbox" id="ai4seo-' . esc_attr( $key ) . '" name="' . esc_attr( ai4seo_get_prefixed_input_name( $key ) ) . '" class="ai4seo-single-checkbox ai4seo-lockable" ' . checked( $values[ $key ], true, false ) . '></div>';
 	}
-	$state = ai4seo_read_environmental_variable( AI4SEO_ENVIRONMENTAL_VARIABLE_NOTIFICATION_PREFERENCES );
-	if ( ! empty( $state['pending'] ) ) {
-		$message = ! empty( $state['conflict'] )
+	if ( $pending ) {
+		$message = $conflict
 			? __( 'Your display settings are saved locally. Personal offer preferences changed elsewhere. Review your choices below before retrying synchronization.', 'ai-for-seo' )
 			: __( 'Your display settings are saved locally. Synchronization of your personal offer preferences is still pending.', 'ai-for-seo' );
 		echo '<p class="ai4seo-form-item-description ai4seo-warning-message">' . esc_html( $message ) . '</p>';
-		if ( ! empty( $state['conflict'] ) ) {
+		if ( $can_retry ) {
 			echo '<label><input type="checkbox" name="ai4seo_notification_retry" class="ai4seo-single-checkbox ai4seo-lockable"> ' . esc_html__( 'I have reviewed my choices and want to save them again.', 'ai-for-seo' ) . '</label>';
+		} elseif ( $conflict ) {
+			echo '<p>' . esc_html__( 'Refresh the account status and reload this page to review the latest preferences.', 'ai-for-seo' ) . '</p>';
 		}
 	}
 	echo '</div></div>';
@@ -193,6 +212,20 @@ function ai4seo_render_offer_admin_notice(): void {
 	} elseif ( isset( $selection['notification'] ) ) {
 		ai4seo_echo_notice_from_notification( 'discount', $selection['notification'], 'admin' );
 	}
+}
+
+/**
+ * A retry must match the current account revision and supersede the rejected request.
+ *
+ * @param array $changes Submitted preference changes.
+ * @param array $data    Cached activation data for the current account.
+ * @param array $state   Notification state containing the rejected request.
+ * @return bool Whether the submitted revision can replace the pending one.
+ */
+function ai4seo_notification_retry_matches_revision( array $changes, array $data, array $state ): bool {
+	return isset( $changes['expected_revision'] )
+		&& ( $data['preferences']['preferences_revision'] ?? null ) === $changes['expected_revision']
+		&& $changes['expected_revision'] > $state['pending']['expected_revision'];
 }
 
 /**
@@ -254,6 +287,9 @@ function ai4seo_prepare_notification_preference_save( array &$updates ) {
 			return $email;
 		}
 		$input = array_merge( $input, $email );
+		// Bind display-only Account edits to the same signed revision as email edits.
+		$snapshot                   = json_decode( $updates['activation_original'], true );
+		$input['expected_revision'] = $snapshot['expected_revision'];
 	}
 	if ( true === ( $updates['notification_reactivate'] ?? false ) && is_array( $original ) ) {
 		$input['reactivate'] = true;
@@ -266,7 +302,17 @@ function ai4seo_prepare_notification_preference_save( array &$updates ) {
 			}
 		}
 	}
-	$GLOBALS['ai4seo_notification_preference_retry']   = true === ( $updates['notification_retry'] ?? false ) && is_array( $original );
+	$retry         = true === ( $updates['notification_retry'] ?? false ) && $email_form && is_array( $original );
+	$state         = ai4seo_read_environmental_variable( AI4SEO_ENVIRONMENTAL_VARIABLE_NOTIFICATION_PREFERENCES );
+	$offer_changed = isset( $updates[ AI4SEO_SETTING_SHOW_ADMIN_OFFERS ] ) || isset( $updates[ AI4SEO_SETTING_SHOW_PLUGIN_OFFERS ] );
+	if ( ai4seo_has_account_notification_conflict( $state )
+		&& ( $retry || $input['reactivate'] || isset( $input['email'], $input['expected_revision'] ) || $offer_changed ) ) {
+		$data = ai4seo_get_activation_data( true );
+		if ( ! $retry || ! ai4seo_notification_retry_matches_revision( $input, $data, $state ) ) {
+			return new WP_Error( 5092711, __( 'Open the Account page, review the current offer preferences and confirm before saving again.', 'ai-for-seo' ) );
+		}
+	}
+	$GLOBALS['ai4seo_notification_preference_retry']   = $retry;
 	$GLOBALS['ai4seo_notification_preference_save']    = $input;
 	$GLOBALS['ai4seo_notification_preference_account'] = ai4seo_get_notification_preferences_account();
 	return null;
@@ -291,15 +337,18 @@ function ai4seo_finish_notification_preference_save( array $updates ): array {
 		return array( 'notification_preferences' => array( 'sync_pending' => true ) );
 	}
 	$offer_changed = array_key_exists( AI4SEO_SETTING_SHOW_ADMIN_OFFERS, $updates ) || array_key_exists( AI4SEO_SETTING_SHOW_PLUGIN_OFFERS, $updates );
-	$result        = ( $offer_changed || isset( $input['email'] ) || $input['reactivate'] || ! empty( $GLOBALS['ai4seo_notification_preference_retry'] ) ) ? ai4seo_sync_notification_preferences( $input ) : true;
+	$retry         = ! empty( $GLOBALS['ai4seo_notification_preference_retry'] );
+	$result        = ( $offer_changed || isset( $input['email'] ) || $input['reactivate'] || $retry ) ? ai4seo_sync_notification_preferences( $input, $retry ) : true;
 	ai4seo_get_displayable_notifications();
 	$values = ai4seo_get_notification_preferences();
+	$state  = ai4seo_read_environmental_variable( AI4SEO_ENVIRONMENTAL_VARIABLE_NOTIFICATION_PREFERENCES );
 	$GLOBALS['ai4seo_notification_preference_response'] = array(
 		'notification_preferences' => array(
 			'values'       => $values,
 			'original'     => wp_json_encode( $values ),
 			'signature'    => ai4seo_get_activation_preferences_signature( $values ),
 			'sync_pending' => ! $result,
+			'conflict'     => ai4seo_has_account_notification_conflict( $state ),
 		),
 	);
 	return $GLOBALS['ai4seo_notification_preference_response'];
@@ -309,8 +358,10 @@ function ai4seo_finish_notification_preference_save( array $updates ): array {
  * Persist retries before transport; unchanged retries reuse the identical request ID and body.
  *
  * @param array $changes Explicit, validated choices; empty for an account-sync retry.
+ * @param bool  $reviewed Whether the administrator confirmed the signed Account form.
+ * @param bool  $retry_withdrawal Allow one immediate retry after refreshing a rejected withdrawal.
  */
-function ai4seo_sync_notification_preferences( array $changes = array() ): bool {
+function ai4seo_sync_notification_preferences( array $changes = array(), bool $reviewed = false, bool $retry_withdrawal = true ): bool {
 	ai4seo_reset_settings_request_cache_for_current_site();
 	ai4seo_init_settings();
 	$state   = ai4seo_read_environmental_variable( AI4SEO_ENVIRONMENTAL_VARIABLE_NOTIFICATION_PREFERENCES );
@@ -339,7 +390,10 @@ function ai4seo_sync_notification_preferences( array $changes = array() ): bool 
 			}
 		}
 	}
-	if ( $changes && ! empty( $state['conflict'] ) ) {
+	if ( ! empty( $state['conflict'] ) ) {
+		if ( ! $reviewed || ! ai4seo_notification_retry_matches_revision( $changes, $data, $state ) ) {
+			return false;
+		}
 		// A new deliberate decision replaces a rejected stale decision, never an uncertain accepted one.
 		$state['pending'] = array();
 		unset( $state['next'], $state['conflict'] );
@@ -395,8 +449,18 @@ function ai4seo_sync_notification_preferences( array $changes = array() ): bool 
 	if ( ! $changes && ( $state['retry_after'] ?? 0 ) > time() ) {
 		return false;
 	}
+	$withdrawal = ! empty( $state['pending']['withdraw_email'] ) && false === ( $state['pending']['email'] ?? null )
+		&& empty( $state['pending']['reactivate'] ) && 'save' === $state['pending']['intent'];
 	if ( (int) ( $preferences['preferences_revision'] ?? 0 ) !== $state['pending']['expected_revision'] ) {
-		if ( empty( $state['pending']['reactivate'] ) && empty( $state['pending']['email'] ) ) {
+		$background_change = 'save' !== $state['pending']['intent'] && ! isset( $state['pending']['email'] ) && empty( $state['pending']['reactivate'] );
+		if ( $withdrawal || $background_change ) {
+			if ( $withdrawal ) {
+				if ( ( $preferences['preferences_revision'] ?? 0 ) <= $state['pending']['expected_revision'] ) {
+					return false;
+				}
+				$state['pending']['address'] = $preferences['email'] ?? '';
+				$state['pending']['country'] = $preferences['country'] ?? '';
+			}
 			// A restrictive retry can only narrow current display permissions or withdraw email.
 			foreach ( array( 'show_admin_offers', 'show_plugin_offers' ) as $key ) {
 				$state['pending'][ $key ] = $state['pending'][ $key ] && ! empty( $preferences[ $key ] );
@@ -413,7 +477,25 @@ function ai4seo_sync_notification_preferences( array $changes = array() ): bool 
 			return false;
 		}
 	}
-	$response = ai4seo_robhub_api()->call( 'client/activation-preferences', array( 'preferences' => wp_json_encode( $state['pending'] ) ) );
+	$request = $state['pending'];
+	unset( $request['withdraw_email'] );
+	$response = ai4seo_robhub_api()->call( 'client/activation-preferences', array( 'preferences' => wp_json_encode( $request ) ) );
+	if ( Ai4Seo_RobHubApiCommunicator::PREFERENCE_REVISION_CONFLICT_ERROR_CODE === (int) ( $response['code'] ?? 0 ) ) {
+		$state['conflict'] = 'sync' !== $request['intent'] && ! $withdrawal;
+		if ( ai4seo_update_environmental_variable( AI4SEO_ENVIRONMENTAL_VARIABLE_NOTIFICATION_PREFERENCES, $state ) ) {
+			$sync = ai4seo_robhub_api()->sync_account( 'offer-preferences-conflict' );
+			if ( ai4seo_robhub_api()->was_call_successful( $sync ) && isset( $sync['data']['activation'] )
+				&& ai4seo_get_notification_preferences_account() === $account ) {
+				ai4seo_store_activation_data( $sync['data']['activation'] );
+				$data = ai4seo_get_activation_data( true );
+				if ( $withdrawal && $retry_withdrawal && 'v2' === ( $data['capability'] ?? '' )
+					&& ( $data['preferences']['preferences_revision'] ?? 0 ) > $request['expected_revision'] ) {
+					return ai4seo_sync_notification_preferences( array(), false, false );
+				}
+			}
+		}
+		return false;
+	}
 	if ( ! ai4seo_robhub_api()->was_call_successful( $response ) || 'v2' !== ( $response['data']['capability'] ?? '' ) ) {
 		$state['retry_after'] = time() + 300;
 		ai4seo_update_environmental_variable( AI4SEO_ENVIRONMENTAL_VARIABLE_NOTIFICATION_PREFERENCES, $state );

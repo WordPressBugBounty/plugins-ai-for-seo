@@ -116,17 +116,10 @@ function ai4seo_user_can_use_generation_length_stage( string $setting_name, $set
 		return false;
 	}
 
-	$setting_value = (string) $setting_value;
-
 	// Stages without a registry requirement remain available regardless of subscription state.
 	$minimum_plan = ai4seo_get_generation_length_stage_minimum_plan( $setting_value );
 
-	if ( '' === $minimum_plan ) {
-		return true;
-	}
-
-	// Paid stages require both a non-expired subscription and their configured minimum tier.
-	return ai4seo_user_has_active_generation_length_subscription( $minimum_plan );
+	return '' === $minimum_plan || ai4seo_user_has_active_generation_length_subscription( $minimum_plan );
 }
 
 
@@ -151,19 +144,12 @@ function ai4seo_get_effective_generation_length_stage( string $setting_name, $se
 		$setting_value = ai4seo_get_setting( $setting_name );
 	}
 
-	// Missing or malformed stored/imported values preserve older-client behavior through Option 2.
-	if ( ! ai4seo_validate_prompt_slider_setting_value( $setting_name, $setting_value ) ) {
-		return '2';
-	}
-
-	$setting_value = (string) $setting_value;
-
-	// Preserve the saved value separately while applying Option 2 to stages the current account cannot use.
+	// Invalid stages and unavailable paid stages both use Option 2.
 	if ( ! ai4seo_user_can_use_generation_length_stage( $setting_name, $setting_value ) ) {
 		return '2';
 	}
 
-	return $setting_value;
+	return (string) $setting_value;
 }
 
 

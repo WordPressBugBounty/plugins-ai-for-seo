@@ -34,11 +34,12 @@ if ( is_wp_error( $ai4seo_taxonomy_list ) ) {
 }
 
 // Reuse the post/media control layout while retaining the taxonomy-specific route and filters.
+$ai4seo_taxonomy_filter_status = $ai4seo_taxonomy_missing_only ? 'missing' : 'all';
 echo '<div class="ai4seo-filter-bar ai4seo-content-list-controls"><div class="ai4seo-content-list-controls__top">';
 echo '<div class="ai4seo-content-list-controls__views"><ul class="subsubsub ai4seo-content-list-status-filters">';
 foreach ( array(
 	'active'   => __( 'Active', 'ai-for-seo' ),
-	'inactive' => __( 'Inactive', 'ai-for-seo' ),
+	'inactive' => __( 'Inactive (read-only)', 'ai-for-seo' ),
 	'all'      => __( 'All', 'ai-for-seo' ),
 ) as $ai4seo_filter_value => $ai4seo_filter_label ) {
 	$ai4seo_filter_url = ai4seo_get_post_type_page_url(
@@ -48,7 +49,7 @@ foreach ( array(
 			'ai4seo_taxonomy'              => $ai4seo_current_taxonomy,
 			'ai4seo_taxonomy_availability' => $ai4seo_filter_value,
 			'ai4seo_search'                => $ai4seo_taxonomy_search,
-			'ai4seo_filter_status'         => $ai4seo_taxonomy_missing_only ? 'missing' : 'all',
+			'ai4seo_filter_status'         => $ai4seo_taxonomy_filter_status,
 		)
 	);
 	echo '<li>' . ( 'active' !== $ai4seo_filter_value ? ' | ' : '' ) . '<a href="' . esc_url( $ai4seo_filter_url ) . '"'
@@ -76,23 +77,24 @@ foreach ( array(
 	'ai4seo_post_type'             => AI4SEO_TAXONOMY_PROXY_POST_TYPE,
 	'ai4seo_taxonomy'              => $ai4seo_current_taxonomy,
 	'ai4seo_taxonomy_availability' => $ai4seo_taxonomy_availability,
-	'ai4seo_filter_status'         => $ai4seo_taxonomy_missing_only ? 'missing' : 'all',
+	'ai4seo_filter_status'         => $ai4seo_taxonomy_filter_status,
 ) as $ai4seo_filter_name => $ai4seo_filter_value ) {
 	echo '<input type="hidden" name="' . esc_attr( $ai4seo_filter_name ) . '" value="' . esc_attr( $ai4seo_filter_value ) . '" />';
 }
 echo '<label class="screen-reader-text" for="ai4seo-taxonomy-search">' . esc_html__( 'Search name or description', 'ai-for-seo' ) . '</label>';
 echo '<input class="ai4seo-textfield" type="search" id="ai4seo-taxonomy-search" name="ai4seo_search" value="' . esc_attr( $ai4seo_taxonomy_search ) . '" placeholder="' . esc_attr__( 'Search name or description', 'ai-for-seo' ) . '" />';
 echo '<button type="submit" class="ai4seo-button ai4seo-content-list-search-submit">' . esc_html__( 'Search', 'ai-for-seo' ) . '</button>';
-if ( '' !== $ai4seo_taxonomy_search || $ai4seo_taxonomy_missing_only ) {
-	$ai4seo_reset_url = ai4seo_get_post_type_page_url(
+if ( '' !== $ai4seo_taxonomy_search ) {
+	$ai4seo_clear_search_url = ai4seo_get_post_type_page_url(
 		AI4SEO_TAXONOMY_PROXY_POST_TYPE,
 		1,
 		array(
 			'ai4seo_taxonomy'              => $ai4seo_current_taxonomy,
 			'ai4seo_taxonomy_availability' => $ai4seo_taxonomy_availability,
+			'ai4seo_filter_status'         => $ai4seo_taxonomy_filter_status,
 		)
 	);
-	ai4seo_echo_wp_kses( ai4seo_get_a_tag_icon_button_tag( $ai4seo_reset_url, '', '', '', __( 'Reset', 'ai-for-seo' ), 'ai4seo-abort-button ai4seo-content-list-search-reset-button' ) );
+	ai4seo_echo_wp_kses( ai4seo_get_a_tag_icon_button_tag( $ai4seo_clear_search_url, '', '', '', __( 'Clear search', 'ai-for-seo' ), 'ai4seo-abort-button ai4seo-content-list-search-reset-button' ) );
 }
 echo '</form></div></div><div class="tablenav top ai4seo-content-list-controls__bulk">';
 if ( $ai4seo_taxonomy_list['rows'] ) {
@@ -217,7 +219,7 @@ $ai4seo_taxonomy_pagination = paginate_links(
 				'ai4seo_taxonomy'              => $ai4seo_current_taxonomy,
 				'ai4seo_taxonomy_availability' => $ai4seo_taxonomy_availability,
 				'ai4seo_search'                => $ai4seo_taxonomy_search,
-				'ai4seo_filter_status'         => $ai4seo_taxonomy_missing_only ? 'missing' : 'all',
+				'ai4seo_filter_status'         => $ai4seo_taxonomy_filter_status,
 			)
 		),
 		'total'   => max( 1, (int) ceil( $ai4seo_taxonomy_list['total'] / 20 ) ),

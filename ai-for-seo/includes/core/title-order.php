@@ -55,8 +55,8 @@ function ai4seo_validate_title_order_state( $state ): bool {
 		return true;
 	}
 	$keys = array( 'version', 'generation', 'source_generation', 'phase', 'after', 'runs', 'level', 'direction', 'pair', 'left', 'right', 'out', 'block', 'revision', 'signature' );
-	if ( ! is_array( $state ) || array_diff( array_keys( $state ), $keys ) || array_diff( $keys, array_keys( $state ) )
-		|| AI4SEO_TITLE_ORDER_VERSION !== ( $state['version'] ?? null )
+	if ( ! is_array( $state ) || array_diff( array_keys( $state ), array_merge( $keys, array( 'staging_released' ) ) ) || ( isset( $state['staging_released'] ) && true !== $state['staging_released'] ) || array_diff( $keys, array_keys( $state ) )
+		|| ! in_array( $state['version'] ?? null, array( 1, AI4SEO_TITLE_ORDER_VERSION ), true )
 		|| ! in_array( $state['phase'] ?? '', array( 'scan', 'merge', 'blocks', 'reconcile', 'verify', 'ready', 'refresh' ), true )
 		|| ! is_string( $state['signature'] ?? null ) || ! preg_match( '/^[a-f0-9]{64}$/D', $state['signature'] ) ) {
 		return false;
@@ -101,43 +101,56 @@ function ai4seo_save_title_order_state( array $previous, array $next ): bool {
  * @return string
  */
 function ai4seo_title_order_signature(): string {
-	return hash( 'sha256', AI4SEO_TITLE_ORDER_VERSION . ':' . PHP_VERSION . ':' . setlocale( LC_CTYPE, 0 ) );
+	$raw = ai4seo_decode_settings_snapshot( ai4seo_get_raw_option_snapshot( AI4SEO_SETTINGS_OPTION_NAME ) );
+	return hash( 'sha256', wp_json_encode( array( AI4SEO_TITLE_ORDER_VERSION, PHP_VERSION, setlocale( LC_CTYPE, 0 ), ai4seo_title_index_types(), $raw['_natural_title_index_activation'] ?? '' ) ) );
+}
+
+/** Registered, enabled post types eligible for natural sorting. */
+function ai4seo_title_index_types(): array {
+	$types = array_diff( array_keys( ai4seo_get_publicly_accessible_post_types() ), (array) ai4seo_get_setting( AI4SEO_SETTING_DISABLED_POST_TYPES ), array( 'attachment', 'revision', AI4SEO_TAXONOMY_PROXY_POST_TYPE ) );
+	sort( $types, SORT_STRING );
+	return $types;
 }
 
 /**
  * Verify InnoDB schema and write privileges.
  *
+ * @param string $verify_only Existing table to inspect without creating it.
  * @return array
  */
-function ai4seo_ensure_title_order_schema(): array {
+function ai4seo_ensure_title_order_schema( string $verify_only = '' ): array {
 	if ( PHP_INT_SIZE < 8 ) {
 		return array(
 			'success' => false,
 			'reason'  => 'title_order_requires_64_bit_integers',
 		);
 	}
-	return ai4seo_ensure_post_state_schema_tables(
-		array(
-			'title_rows'   => 'generation bigint unsigned NOT NULL, direction tinyint unsigned NOT NULL, level bigint unsigned NOT NULL, run_id bigint unsigned NOT NULL, position bigint unsigned NOT NULL, post_id bigint unsigned NOT NULL, post_title text NOT NULL, post_type varchar(20) NOT NULL, post_status varchar(20) NOT NULL, metadata_mask bigint unsigned NOT NULL, media_mask bigint unsigned NOT NULL,
+	$definitions = array(
+		'title_rows'   => 'generation bigint unsigned NOT NULL, direction tinyint unsigned NOT NULL, level bigint unsigned NOT NULL, run_id bigint unsigned NOT NULL, position bigint unsigned NOT NULL, post_id bigint unsigned NOT NULL, post_title text NOT NULL, post_type varchar(20) NOT NULL, post_status varchar(20) NOT NULL, metadata_mask bigint unsigned NOT NULL, media_mask bigint unsigned NOT NULL,
 				PRIMARY KEY (generation,direction,level,post_id), KEY page (generation,direction,level,run_id,position), KEY cleanup (generation,level,direction,post_id)',
-			'title_blocks' => 'generation bigint unsigned NOT NULL, direction tinyint unsigned NOT NULL, block_id bigint unsigned NOT NULL, post_id bigint unsigned NOT NULL, post_title text NOT NULL, total bigint NOT NULL,
+		'title_blocks' => 'generation bigint unsigned NOT NULL, direction tinyint unsigned NOT NULL, block_id bigint unsigned NOT NULL, post_id bigint unsigned NOT NULL, post_title text NOT NULL, total bigint NOT NULL,
 				PRIMARY KEY (generation,direction,block_id)',
-			'title_counts' => 'generation bigint unsigned NOT NULL, direction tinyint unsigned NOT NULL, block_id bigint unsigned NOT NULL, post_type varchar(20) NOT NULL, post_status varchar(20) NOT NULL, context tinyint unsigned NOT NULL, bucket varchar(24) NOT NULL, total bigint NOT NULL,
+		'title_counts' => 'generation bigint unsigned NOT NULL, direction tinyint unsigned NOT NULL, block_id bigint unsigned NOT NULL, post_type varchar(20) NOT NULL, post_status varchar(20) NOT NULL, context tinyint unsigned NOT NULL, bucket varchar(24) NOT NULL, total bigint NOT NULL,
 				PRIMARY KEY (generation,direction,block_id,post_type,post_status,context,bucket), KEY counts (generation,direction,context,post_type,post_status,bucket,block_id)',
-		),
-		array(
-			'title_rows'   => array(
-				'PRIMARY' => 'generation,direction,level,post_id',
-				'page'    => 'generation,direction,level,run_id,position',
-				'cleanup' => 'generation,level,direction,post_id',
-			),
-			'title_blocks' => array( 'PRIMARY' => 'generation,direction,block_id' ),
-			'title_counts' => array(
-				'PRIMARY' => 'generation,direction,block_id,post_type,post_status,context,bucket',
-				'counts'  => 'generation,direction,context,post_type,post_status,bucket,block_id',
-			),
-		)
 	);
+	$keys        = array(
+		'title_rows'   => array(
+			'PRIMARY' => 'generation,direction,level,post_id',
+			'page'    => 'generation,direction,level,run_id,position',
+			'cleanup' => 'generation,level,direction,post_id',
+		),
+		'title_blocks' => array( 'PRIMARY' => 'generation,direction,block_id' ),
+		'title_counts' => array(
+			'PRIMARY' => 'generation,direction,block_id,post_type,post_status,context,bucket',
+			'counts'  => 'generation,direction,context,post_type,post_status,bucket,block_id',
+		),
+	);
+	if ( '' !== $verify_only && isset( $definitions[ $verify_only ] ) ) {
+		return ai4seo_ensure_post_state_schema_tables( array( $verify_only => $definitions[ $verify_only ] ), $keys, false );
+	}
+	unset( $definitions['title_rows'], $keys['title_rows'] );
+	$compact = ai4seo_compact_index_schema( '' === $verify_only ? array( 'type_names', 'title_runs', 'title_source', 'title_positions' ) : array( $verify_only ), '' === $verify_only );
+	return '' === $verify_only && $compact['success'] ? ai4seo_ensure_post_state_schema_tables( $definitions, $keys ) : $compact;
 }
 
 /**
@@ -149,7 +162,8 @@ function ai4seo_ensure_title_order_schema(): array {
  */
 function ai4seo_insert_title_order_rows( string $table, array $rows ): bool {
 	$definitions = array(
-		'title_rows'   => array( 'generation,direction,level,run_id,position,post_id,post_title,post_type,post_status,metadata_mask,media_mask', 'run_id=VALUES(run_id),position=VALUES(position),post_title=VALUES(post_title),post_type=VALUES(post_type),post_status=VALUES(post_status),metadata_mask=VALUES(metadata_mask),media_mask=VALUES(media_mask)' ),
+		'title_source' => array( 'generation,post_id,post_title', 'post_title=VALUES(post_title)' ),
+		'title_runs'   => array( 'generation,direction,level,run_id,position,post_id', 'run_id=VALUES(run_id),position=VALUES(position)' ),
 		'title_blocks' => array( 'generation,direction,block_id,post_id,post_title,total', 'post_id=VALUES(post_id),post_title=VALUES(post_title),total=VALUES(total)' ),
 		'title_counts' => array( 'generation,direction,block_id,post_type,post_status,context,bucket,total', 'total=total+VALUES(total)' ),
 	);
@@ -214,7 +228,19 @@ function ai4seo_read_title_order_sources( array $ids, bool $titles = true ): ?ar
 		return array();
 	}
 	require_once AI4SEO_PLUGIN_DIR_PATH . 'includes/pages/content_types/list-filters.php';
-	$rows    = ai4seo_post_state_query( 'SELECT ID AS post_id,post_type,post_status' . ( $titles ? ',post_title' : '' ) . ' FROM {{posts}} WHERE ID IN ({{ids}})', array( 'ids' => $ids ), true );
+	$types = ai4seo_title_index_types();
+	if ( ! $types ) {
+		return array();
+	}
+	$rows    = ai4seo_post_state_query(
+		'SELECT ID AS post_id,post_type,post_status' . ( $titles ? ',post_title' : '' ) . ' FROM {{posts}} WHERE ID IN ({{ids}}) AND post_type IN ({{types}}) AND post_status IN ({{statuses}})',
+		array(
+			'ids'      => $ids,
+			'types'    => $types,
+			'statuses' => AI4SEO_TITLE_INDEX_STATUSES,
+		),
+		true
+	);
 	$members = ai4seo_read_post_state_for_ids( $ids, AI4SEO_ALL_POST_ID_OPTIONS );
 	if ( null === $rows || null === $members ) {
 		return null;
@@ -262,7 +288,7 @@ function ai4seo_read_title_order_run( array $key, int $after, int $limit = 1000 
 			'limit' => min( $limit, ai4seo_post_state_batch_size() ),
 		)
 	);
-	$probe  = ai4seo_post_state_query( 'SELECT post_id,OCTET_LENGTH(post_title) AS bytes FROM {{title_rows}} FORCE INDEX (page) WHERE generation={{generation}} AND direction={{direction}} AND level={{level}} AND run_id={{run_id}} AND position>{{after}} ORDER BY position LIMIT {{limit}}', $values, true );
+	$probe  = ai4seo_post_state_query( 'SELECT r.post_id,OCTET_LENGTH(s.post_title) AS bytes FROM {{title_runs}} r FORCE INDEX (page) JOIN {{title_source}} s ON s.generation=r.generation AND s.post_id=r.post_id WHERE r.generation={{generation}} AND r.direction={{direction}} AND r.level={{level}} AND r.run_id={{run_id}} AND r.position>{{after}} ORDER BY r.position LIMIT {{limit}}', $values, true );
 	if ( null === $probe ) {
 		return null;
 	}
@@ -275,7 +301,7 @@ function ai4seo_read_title_order_run( array $key, int $after, int $limit = 1000 
 		$ids[]  = (int) $row['post_id'];
 		$bytes += (int) $row['bytes'];
 	}
-	return $ids ? ai4seo_post_state_query( 'SELECT * FROM {{title_rows}} WHERE generation={{generation}} AND direction={{direction}} AND level={{level}} AND post_id IN ({{ids}}) ORDER BY position', $key + array( 'ids' => $ids ), true ) : array();
+	return $ids ? ai4seo_post_state_query( 'SELECT r.post_id,r.position,s.post_title FROM {{title_runs}} r JOIN {{title_source}} s ON s.generation=r.generation AND s.post_id=r.post_id WHERE r.generation={{generation}} AND r.direction={{direction}} AND r.level={{level}} AND r.post_id IN ({{ids}}) ORDER BY r.position', $key + array( 'ids' => $ids ), true ) : array();
 }
 
 /**
@@ -285,22 +311,21 @@ function ai4seo_read_title_order_run( array $key, int $after, int $limit = 1000 
  * @return array|null
  */
 function ai4seo_read_title_order_block( array $key ): ?array {
-	$rows  = array();
-	$after = 0;
-	do {
-		$packet = ai4seo_read_title_order_run( $key, $after, AI4SEO_TITLE_ORDER_BLOCK_SIZE );
-		if ( null === $packet ) {
-			return null;
-		}
-		if ( $packet ) {
-			$after = (int) end( $packet )['position'];
-			$rows  = array_merge( $rows, $packet );
-		}
-		if ( count( $rows ) > AI4SEO_TITLE_ORDER_BLOCK_SIZE ) {
-			return null;
-		}
-	} while ( $packet );
-	return $rows;
+	$direction = (int) $key['direction'];
+	$rows      = ai4seo_post_state_query( 'SELECT * FROM ' . ai4seo_title_position_relation( $direction, true ) . ' indexed WHERE generation={{generation}} AND run_id={{run_id}} ORDER BY position LIMIT {{limit}}', $key + array( 'limit' => AI4SEO_TITLE_ORDER_BLOCK_SIZE + 1 ), true );
+	return null !== $rows && count( $rows ) <= AI4SEO_TITLE_ORDER_BLOCK_SIZE ? $rows : null;
+}
+
+/**
+ * Project one direction from the single permanent row. Titles come from WordPress.
+ *
+ * @param int  $direction One for ascending, two for descending.
+ * @param bool $by_block Use the block directory's ordered page index.
+ */
+function ai4seo_title_position_relation( int $direction, bool $by_block = false ): string {
+	$prefix = 1 === $direction ? 'asc' : 'desc';
+	$hint   = $by_block ? ' FORCE INDEX (' . $prefix . '_page)' : '';
+	return '(SELECT x.generation,x.post_id,x.' . $prefix . '_block AS run_id,x.' . $prefix . "_pos AS position,COALESCE(p.post_title,'') AS post_title,t.post_type,ELT(x.status_id,'publish','future','draft','pending','private') AS post_status,x.metadata_mask,x.media_mask FROM {{title_positions}} x" . $hint . ' STRAIGHT_JOIN {{type_names}} t ON t.type_id=x.type_id LEFT JOIN {{posts}} p ON p.ID=x.post_id)';
 }
 
 /**
@@ -313,18 +338,21 @@ function ai4seo_read_title_order_block( array $key ): ?array {
  * @return bool
  */
 function ai4seo_write_title_order_block( array $state, int $direction, int $block, array $rows ): bool {
-	$key = array(
+	$key    = array(
 		'generation' => $state['generation'],
 		'direction'  => $direction,
 		'level'      => $state['level'],
 		'block'      => $block,
 	);
-	foreach ( array(
-		'title_rows'   => 'run_id',
-		'title_counts' => 'block_id',
-		'title_blocks' => 'block_id',
-	) as $table => $column ) {
-		if ( null === ai4seo_post_state_query( 'DELETE FROM {{' . $table . '}} WHERE generation={{generation}} AND direction={{direction}} AND ' . $column . '={{block}}' . ( 'title_rows' === $table ? ' AND level={{level}}' : '' ), $key ) ) {
+	$prefix = 1 === $direction ? 'asc' : 'desc';
+	$other  = 1 === $direction ? 'desc' : 'asc';
+	$where  = ' WHERE generation={{generation}} AND ' . $prefix . '_block={{block}}';
+	if ( null === ai4seo_post_state_query( 'DELETE FROM {{title_positions}}' . $where . ' AND ' . $other . '_block=0', $key )
+		|| null === ai4seo_post_state_query( 'UPDATE {{title_positions}} SET ' . $prefix . '_block=0,' . $prefix . '_pos=0' . $where, $key ) ) {
+		return false;
+	}
+	foreach ( array( 'title_counts', 'title_blocks' ) as $table ) {
+		if ( null === ai4seo_post_state_query( 'DELETE FROM {{' . $table . '}} WHERE generation={{generation}} AND direction={{direction}} AND block_id={{block}}', $key ) ) {
 			return false;
 		}
 	}
@@ -333,13 +361,27 @@ function ai4seo_write_title_order_block( array $state, int $direction, int $bloc
 	}
 	$insert   = array();
 	$counters = array();
+	$types    = ai4seo_compact_type_ids( array_column( $rows, 'post_type' ) );
+	if ( null === $types ) {
+		return false;
+	}
 	foreach ( array_values( $rows ) as $position => $row ) {
-		$insert[] = array( $state['generation'], $direction, $state['level'], $block, $position + 1, (int) $row['post_id'], $row['post_title'], $row['post_type'], $row['post_status'], (int) $row['metadata_mask'], (int) $row['media_mask'] );
+		$status = array_search( $row['post_status'], AI4SEO_TITLE_INDEX_STATUSES, true );
+		if ( false === $status ) {
+			return false;
+		}
+		$insert[] = array( $state['generation'], (int) $row['post_id'], $block, $position + 1, 0, 0, $types[ $row['post_type'] ], $status + 1, (int) $row['metadata_mask'], (int) $row['media_mask'] );
 		ai4seo_add_title_order_counter_delta( $counters, $state, $direction, $block, $row, 1 );
 	}
-	$first = reset( $rows );
-	return ai4seo_insert_title_order_rows( 'title_rows', $insert )
-		&& ai4seo_insert_title_order_rows( 'title_blocks', array( array( $state['generation'], $direction, $block, (int) $first['post_id'], $first['post_title'], count( $rows ) ) ) )
+	$first  = reset( $rows );
+	$fields = $prefix . '_block,' . $prefix . '_pos,' . $other . '_block,' . $other . '_pos';
+	foreach ( array_chunk( $insert, ai4seo_post_state_batch_size() ) as $packet ) {
+		$payload = ai4seo_build_post_state_insert_payload( $packet );
+		if ( null === ai4seo_post_state_query( 'INSERT INTO {{title_positions}} (generation,post_id,' . $fields . ',type_id,status_id,metadata_mask,media_mask) VALUES ' . $payload['tuples'] . ' ON DUPLICATE KEY UPDATE ' . $prefix . '_block=VALUES(' . $prefix . '_block),' . $prefix . '_pos=VALUES(' . $prefix . '_pos),type_id=VALUES(type_id),status_id=VALUES(status_id),metadata_mask=VALUES(metadata_mask),media_mask=VALUES(media_mask)', $payload['values'] ) ) {
+			return false;
+		}
+	}
+	return ai4seo_insert_title_order_rows( 'title_blocks', array( array( $state['generation'], $direction, $block, (int) $first['post_id'], $first['post_title'], count( $rows ) ) ) )
 		&& ai4seo_insert_title_order_rows( 'title_counts', array_values( $counters ) );
 }
 
@@ -379,6 +421,9 @@ function ai4seo_add_title_order_counter_delta( array &$counts, array $state, int
  * @return bool
  */
 function ai4seo_capture_title_order_change( int $post_id, bool $pending = false ): bool {
+	if ( ! ai4seo_get_setting( AI4SEO_SETTING_NATURAL_TITLE_INDEX ) ) {
+		return true;
+	}
 	$routing = ai4seo_read_post_state_storage_status();
 	if ( array() === $routing || 'legacy' === ( $routing['phase'] ?? '' ) ) {
 		return true;
@@ -446,6 +491,9 @@ function ai4seo_capture_title_order_before_change( int $post_id ): void {
  * @return bool
  */
 function ai4seo_apply_title_order_delta( array $ids ): bool {
+	if ( ! ai4seo_get_setting( AI4SEO_SETTING_NATURAL_TITLE_INDEX ) ) {
+		return true;
+	}
 	$state = ai4seo_read_title_order_state();
 	if ( array() === $state || ! $ids ) {
 		return true;
@@ -474,7 +522,7 @@ function ai4seo_apply_title_order_delta( array $ids ): bool {
 		return true;
 	}
 	$source = ai4seo_read_title_order_sources( $ids, false );
-	$rows   = ai4seo_post_state_query( 'SELECT direction,run_id,post_id,post_type,post_status,metadata_mask,media_mask FROM {{title_rows}} WHERE generation={{generation}} AND direction IN (1,2) AND level={{level}} AND post_id IN ({{ids}})', $state + array( 'ids' => $ids ), true );
+	$rows   = ai4seo_post_state_query( "SELECT x.post_id,x.asc_block,x.desc_block,t.post_type,ELT(x.status_id,'publish','future','draft','pending','private') AS post_status,x.metadata_mask,x.media_mask FROM {{title_positions}} x JOIN {{type_names}} t ON t.type_id=x.type_id WHERE x.generation={{generation}} AND x.post_id IN ({{ids}})", $state + array( 'ids' => $ids ), true );
 	if ( null === $source || null === $rows ) {
 		return false;
 	}
@@ -492,10 +540,16 @@ function ai4seo_apply_title_order_delta( array $ids ): bool {
 		if ( (int) $row['metadata_mask'] === $new['metadata_mask'] && (int) $row['media_mask'] === $new['media_mask'] ) {
 			continue;
 		}
-		$blocks[] = (int) $row['run_id'];
-		ai4seo_add_title_order_counter_delta( $counts, $state, (int) $row['direction'], (int) $row['run_id'], $row, -1 );
-		ai4seo_add_title_order_counter_delta( $counts, $state, (int) $row['direction'], (int) $row['run_id'], $new, 1 );
-		if ( null === ai4seo_post_state_query( 'UPDATE {{title_rows}} SET metadata_mask={{metadata_mask}},media_mask={{media_mask}} WHERE generation={{generation}} AND level={{level}} AND direction={{direction}} AND post_id={{post_id}}', array_replace( $state, $new, array( 'direction' => (int) $row['direction'] ) ) ) ) {
+		foreach ( array(
+			1 => 'asc_block',
+			2 => 'desc_block',
+		) as $direction => $field ) {
+			$block    = (int) $row[ $field ];
+			$blocks[] = $block;
+			ai4seo_add_title_order_counter_delta( $counts, $state, $direction, $block, $row, -1 );
+			ai4seo_add_title_order_counter_delta( $counts, $state, $direction, $block, $new, 1 );
+		}
+		if ( null === ai4seo_post_state_query( 'UPDATE {{title_positions}} SET metadata_mask={{metadata_mask}},media_mask={{media_mask}} WHERE generation={{generation}} AND post_id={{post_id}}', array_replace( $state, $new ) ) ) {
 			return false;
 		}
 	}
@@ -534,28 +588,15 @@ function ai4seo_move_title_order_row( array $state, int $direction, int $id, ?ar
 		'level'      => $state['level'],
 		'direction'  => $direction,
 	);
-	$old = ai4seo_post_state_query( 'SELECT run_id,post_id,post_title,post_type,post_status,metadata_mask,media_mask FROM {{title_rows}} WHERE generation={{generation}} AND direction={{direction}} AND level={{level}} AND post_id={{id}}', $key + array( 'id' => $id ), true );
+	$old = ai4seo_post_state_query( 'SELECT run_id FROM ' . ai4seo_title_position_relation( $direction ) . ' indexed WHERE generation={{generation}} AND run_id<>0 AND post_id={{id}}', $key + array( 'id' => $id ), true );
 	if ( null === $old ) {
 		return false;
 	}
 	if ( $old ) {
-		if ( null !== $source && $source['post_title'] === $old[0]['post_title'] && $source['post_type'] === $old[0]['post_type'] && $source['post_status'] === $old[0]['post_status']
-			&& $source['metadata_mask'] === (int) $old[0]['metadata_mask'] && $source['media_mask'] === (int) $old[0]['media_mask'] ) {
-			return true;
-		}
 		$block = (int) $old[0]['run_id'];
 		$rows  = ai4seo_read_title_order_block( $key + array( 'run_id' => $block ) );
 		if ( null === $rows ) {
 			return false;
-		}
-		if ( null !== $source && 0 === ai4seo_compare_title_order_rows( $old[0], $source, $direction ) ) {
-			foreach ( $rows as &$row ) {
-				if ( (int) $row['post_id'] === $id ) {
-					$row = $source;
-				}
-			}
-			unset( $row );
-			return ai4seo_write_title_order_block( $state, $direction, $block, $rows );
 		}
 		$rows = array_filter(
 			$rows,
@@ -681,6 +722,34 @@ function ai4seo_reconcile_title_order_batch( array &$state ): bool {
 }
 
 /**
+ * Check one direction's block counters against its rows, independently of the shared masks.
+ *
+ * @param array $state Current generation and direction.
+ * @param int   $block Block label.
+ * @param array $rows Current rows in the block.
+ * @return bool|null Null if the counters could not be read.
+ */
+function ai4seo_title_order_block_counts_match( array $state, int $block, array $rows ): ?bool {
+	$actual = ai4seo_post_state_query( 'SELECT generation,direction,block_id,post_type,post_status,context,bucket,total FROM {{title_counts}} WHERE generation={{generation}} AND direction={{direction}} AND block_id={{block}} AND total<>0', array_replace( $state, array( 'block' => $block ) ), true );
+	if ( null === $actual ) {
+		return null;
+	}
+	$expected = array();
+	foreach ( $rows as $row ) {
+		ai4seo_add_title_order_counter_delta( $expected, $state, $state['direction'], $block, $row, 1 );
+	}
+	$normalize = static function ( array $entries ): array {
+		$result = array();
+		foreach ( $entries as $entry ) {
+			$result[] = implode( '|', $entry );
+		}
+		sort( $result );
+		return $result;
+	};
+	return $normalize( $expected ) === $normalize( $actual );
+}
+
+/**
  * Advance one atomic packet of external merge construction in database runs.
  * No file handles, large options, or offset scans are needed for recovery.
  *
@@ -690,7 +759,16 @@ function ai4seo_reconcile_title_order_batch( array &$state ): bool {
 function ai4seo_build_title_order_packet( array &$next ): bool {
 	$limit = ai4seo_post_state_batch_size();
 	if ( 'scan' === $next['phase'] ) {
-		$probe = ai4seo_post_state_query( 'SELECT ID,OCTET_LENGTH(post_title) AS bytes FROM {{posts}} WHERE ID>{{after}} ORDER BY ID LIMIT {{limit}}', $next + array( 'limit' => $limit ), true );
+		$types = ai4seo_title_index_types();
+		$probe = $types ? ai4seo_post_state_query(
+			'SELECT ID,OCTET_LENGTH(post_title) AS bytes FROM {{posts}} WHERE ID>{{after}} AND post_type IN ({{types}}) AND post_status IN ({{statuses}}) ORDER BY ID LIMIT {{limit}}',
+			$next + array(
+				'limit'    => $limit,
+				'types'    => $types,
+				'statuses' => AI4SEO_TITLE_INDEX_STATUSES,
+			),
+			true
+		) : array();
 		if ( null === $probe ) {
 			return false;
 		}
@@ -712,6 +790,13 @@ function ai4seo_build_title_order_packet( array &$next ): bool {
 		if ( null === $rows ) {
 			return false;
 		}
+		$sources = array();
+		foreach ( $rows as $row ) {
+			$sources[] = array( $next['generation'], $row['post_id'], $row['post_title'] );
+		}
+		if ( ! ai4seo_insert_title_order_rows( 'title_source', $sources ) ) {
+			return false;
+		}
 		++$next['runs'];
 		foreach ( array( 1, 2 ) as $direction ) {
 			usort(
@@ -722,9 +807,9 @@ function ai4seo_build_title_order_packet( array &$next ): bool {
 			);
 			$insert = array();
 			foreach ( $rows as $position => $row ) {
-				$insert[] = array( $next['generation'], $direction, 0, $next['runs'], $position + 1, $row['post_id'], $row['post_title'], $row['post_type'], $row['post_status'], $row['metadata_mask'], $row['media_mask'] );
+				$insert[] = array( $next['generation'], $direction, 0, $next['runs'], $position + 1, $row['post_id'] );
 			}
-			if ( ! ai4seo_insert_title_order_rows( 'title_rows', $insert ) ) {
+			if ( ! ai4seo_insert_title_order_rows( 'title_runs', $insert ) ) {
 				return false;
 			}
 		}
@@ -768,9 +853,9 @@ function ai4seo_build_title_order_packet( array &$next ): bool {
 			$take_left                             = ! isset( $right[ $r ] ) || ( isset( $left[ $l ] ) && ai4seo_compare_title_order_rows( $left[ $l ], $right[ $r ], $next['direction'] ) <= 0 );
 			$row                                   = $take_left ? $left[ $l++ ] : $right[ $r++ ];
 			$next[ $take_left ? 'left' : 'right' ] = (int) $row['position'];
-			$insert[]                              = array( $next['generation'], $next['direction'], $next['level'] + 1, $next['pair'] + 1, ++$next['out'], (int) $row['post_id'], $row['post_title'], $row['post_type'], $row['post_status'], (int) $row['metadata_mask'], (int) $row['media_mask'] );
+			$insert[]                              = array( $next['generation'], $next['direction'], $next['level'] + 1, $next['pair'] + 1, ++$next['out'], (int) $row['post_id'] );
 		}
-		return ai4seo_insert_title_order_rows( 'title_rows', $insert );
+		return ai4seo_insert_title_order_rows( 'title_runs', $insert );
 	}
 	if ( 'blocks' === $next['phase'] ) {
 		$rows = ai4seo_read_title_order_run( $next + array( 'run_id' => 1 ), $next['after'], AI4SEO_TITLE_ORDER_BLOCK_SIZE );
@@ -793,7 +878,17 @@ function ai4seo_build_title_order_packet( array &$next ): bool {
 		$next['block'] += AI4SEO_TITLE_ORDER_BLOCK_GAP;
 		$destination    = $next;
 		++$destination['level'];
-		return ai4seo_write_title_order_block( $destination, $next['direction'], $next['block'], $rows );
+		$sources = ai4seo_read_title_order_sources( array_column( $rows, 'post_id' ), false );
+		if ( null === $sources ) {
+			return false;
+		}
+		$block_rows = array();
+		foreach ( $rows as $row ) {
+			if ( isset( $sources[ $row['post_id'] ] ) ) {
+				$block_rows[] = $row + $sources[ $row['post_id'] ];
+			}
+		}
+		return ai4seo_write_title_order_block( $destination, $next['direction'], $next['block'], $block_rows );
 	}
 	if ( 'reconcile' === $next['phase'] || 'ready' === $next['phase'] ) {
 		if ( ! ai4seo_reconcile_title_order_batch( $next ) ) {
@@ -807,6 +902,18 @@ function ai4seo_build_title_order_packet( array &$next ): bool {
 			$next['phase'] = 'verify';
 		}
 		return true;
+	}
+	if ( 'verify' === $next['phase'] ) {
+		$pending = ai4seo_read_post_state_work( AI4SEO_TITLE_ORDER_WORK_KIND, null, 1 );
+		if ( null === $pending ) {
+			return false;
+		}
+		if ( $pending ) {
+			$next['phase']     = 'reconcile';
+			$next['after']     = 0;
+			$next['direction'] = 1;
+			return true;
+		}
 	}
 	if ( 'verify' === $next['phase'] || 'refresh' === $next['phase'] ) {
 		$blocks = ai4seo_post_state_query( 'SELECT block_id,total FROM {{title_blocks}} WHERE generation={{generation}} AND direction={{direction}} AND block_id>{{after}} ORDER BY block_id LIMIT 1', $next, true );
@@ -835,7 +942,9 @@ function ai4seo_build_title_order_packet( array &$next ): bool {
 					}
 				}
 				unset( $row );
-				if ( $changed && ! ai4seo_write_title_order_block( $next, $next['direction'], $block, $rows ) ) {
+				// The opposite direction may have published these masks since this block's counters were written.
+				$matches = $changed ? false : ai4seo_title_order_block_counts_match( $next, $block, $rows );
+				if ( null === $matches || ( ! $matches && ! ai4seo_write_title_order_block( $next, $next['direction'], $block, $rows ) ) ) {
 					return false;
 				}
 			} else {
@@ -846,36 +955,28 @@ function ai4seo_build_title_order_packet( array &$next ): bool {
 				}
 				$last = null;
 				if ( $previous ) {
-					$boundary = ai4seo_post_state_query( 'SELECT post_id,post_title FROM {{title_rows}} FORCE INDEX (page) WHERE generation={{generation}} AND direction={{direction}} AND level={{level}} AND run_id={{block}} ORDER BY position DESC LIMIT 1', array_replace( $next, array( 'block' => (int) $previous[0]['block_id'] ) ), true );
+					$boundary = ai4seo_post_state_query( 'SELECT post_id,post_title FROM ' . ai4seo_title_position_relation( $next['direction'], true ) . ' indexed WHERE generation={{generation}} AND run_id={{block}} ORDER BY position DESC LIMIT 1', array_replace( $next, array( 'block' => (int) $previous[0]['block_id'] ) ), true );
 					if ( ! $boundary ) {
 						return false;
 					}
 					$last = $boundary[0];
 				}
-				$expected = array();
 				foreach ( $rows as $row ) {
 					if ( null !== $last && ai4seo_compare_title_order_rows( $last, $row, $next['direction'] ) >= 0 ) {
 						return false;
 					}
 					$last = $row;
-					ai4seo_add_title_order_counter_delta( $expected, $next, $next['direction'], $block, $row, 1 );
 				}
-				$actual = ai4seo_post_state_query( 'SELECT generation,direction,block_id,post_type,post_status,context,bucket,total FROM {{title_counts}} WHERE generation={{generation}} AND direction={{direction}} AND block_id={{block}} AND total<>0', array_replace( $next, array( 'block' => $block ) ), true );
-				if ( null === $actual ) {
+				$matches = ai4seo_title_order_block_counts_match( $next, $block, $rows );
+				if ( null === $matches ) {
 					return false;
 				}
-				$normalize = static function ( array $entries ): array {
-					$result = array_map(
-						static function ( array $entry ): string {
-							return implode( '|', $entry );
-						},
-						$entries
-					);
-					sort( $result );
-					return $result;
-				};
-				if ( $normalize( array_values( $expected ) ) !== $normalize( $actual ) ) {
-					return false;
+				if ( ! $matches ) {
+					// Resume older checkpoints stalled in verification, then verify both directions again.
+					$next['phase']     = 'refresh';
+					$next['direction'] = 1;
+					$next['after']     = 0;
+					return true;
 				}
 			}
 			$next['after'] = $block;
@@ -900,14 +1001,19 @@ function ai4seo_build_title_order_packet( array &$next ): bool {
 	return false;
 }
 
+/** Return the site-local lock shared by the title worker, cleanup and reset requests. */
+function ai4seo_get_title_order_lock_name(): string {
+	return 'ai4seo_title_' . substr( hash( 'sha256', ai4seo_get_site_options_request_cache_scope() ), 0, 40 );
+}
+
 /**
  * Resume the derived index with short fenced packets and a bounded time budget.
  *
  * @param float $seconds Worker budget.
  * @return array Update-step result.
  */
-function ai4seo_build_title_order_batch( float $seconds = 2 ): array {
-	$lock = 'ai4seo_title_' . substr( hash( 'sha256', ai4seo_get_site_options_request_cache_scope() ), 0, 40 );
+function ai4seo_build_title_order_batch( float $seconds = 5 ): array {
+	$lock = ai4seo_get_title_order_lock_name();
 	if ( ! ai4seo_acquire_database_advisory_lock( $lock ) ) {
 		return ai4seo_plugin_update_step_result( 'pending', 'title_worker_busy' );
 	}
@@ -927,6 +1033,11 @@ function ai4seo_build_title_order_batch( float $seconds = 2 ): array {
  * @return array
  */
 function ai4seo_build_title_order_batch_under_lock( float $seconds, string $lock ): array {
+	$deadline    = microtime( true ) + max( 0.01, min( 5, $seconds ) );
+	$maintenance = ai4seo_run_index_maintenance( $lock, $deadline );
+	if ( 'completed' !== $maintenance['status'] || ! ai4seo_get_setting( AI4SEO_SETTING_NATURAL_TITLE_INDEX ) ) {
+		return $maintenance;
+	}
 	$storage = ai4seo_read_post_state_storage_status();
 	if ( 'legacy' === ( $storage['phase'] ?? '' ) ) {
 		return ai4seo_plugin_update_step_result( 'completed' );
@@ -944,7 +1055,6 @@ function ai4seo_build_title_order_batch_under_lock( float $seconds, string $lock
 	if ( ! $state && ! ai4seo_ensure_title_order_schema()['success'] ) {
 		return ai4seo_plugin_update_step_result( 'blocked', 'title_schema_unavailable' );
 	}
-	$deadline = microtime( true ) + max( 0.01, min( 10, $seconds ) );
 	if ( in_array( $state['phase'] ?? '', array( 'ready', 'reconcile' ), true ) ) {
 		$work = ai4seo_read_post_state_work( AI4SEO_TITLE_ORDER_WORK_KIND, null, 1 );
 		if ( null === $work ) {
@@ -1035,7 +1145,7 @@ function ai4seo_build_title_order_batch_under_lock( float $seconds, string $lock
  */
 function ai4seo_new_title_order_state( array $routing, array $previous ): ?array {
 	$generation = $previous['generation'] ?? 0;
-	foreach ( array( 'title_rows', 'title_blocks', 'title_counts' ) as $table ) {
+	foreach ( array( 'title_positions', 'title_runs', 'title_source', 'title_blocks', 'title_counts' ) as $table ) {
 		$maximum = ai4seo_post_state_query( 'SELECT MAX(generation) AS generation FROM {{' . $table . '}}', array(), true );
 		if ( null === $maximum ) {
 			return null;
@@ -1069,18 +1179,28 @@ function ai4seo_new_title_order_state( array $routing, array $previous ): ?array
  * @return array
  */
 function ai4seo_cleanup_title_order_batch( array $state, float $deadline ): array {
-	foreach ( array( true, false ) as $old_generation ) {
-		do {
-			$deleted = ai4seo_delete_obsolete_title_order_rows( $state, $old_generation );
-			if ( null === $deleted ) {
+	if ( empty( $state['staging_released'] ) ) {
+		$lock = ai4seo_get_title_order_lock_name();
+		foreach ( array( 'title_runs', 'title_source' ) as $table ) {
+			if ( ! ai4seo_release_index_table( $table, $lock, true ) ) {
 				return ai4seo_plugin_update_step_result( 'pending', 'title_cleanup_failed' );
 			}
-			if ( $deleted && microtime( true ) >= $deadline ) {
-				return ai4seo_plugin_update_step_result( 'pending', 'title_cleanup_in_progress' );
+		}
+		$checkpoint = static function () use ( $state ): bool {
+			$current = ai4seo_read_title_order_state();
+			if ( 'ready' !== ( $current['phase'] ?? '' ) || $state['generation'] !== $current['generation'] ) {
+				return false;
 			}
-		} while ( $deleted );
+			$next                     = $current;
+			$next['staging_released'] = true;
+			return ai4seo_save_title_order_state( $current, $next );
+		};
+		if ( ! ai4seo_post_state_transaction( $checkpoint ) ) {
+			return ai4seo_plugin_update_step_result( 'pending', 'title_cleanup_checkpoint_changed' );
+		}
 	}
 	$queries = array(
+		'DELETE FROM {{title_positions}} WHERE generation<{{generation}} LIMIT {{limit}}',
 		'DELETE FROM {{title_blocks}} WHERE generation<{{generation}} LIMIT {{limit}}',
 		'DELETE FROM {{title_counts}} WHERE generation<{{generation}} LIMIT {{limit}}',
 	);
@@ -1108,7 +1228,7 @@ function ai4seo_cleanup_title_order_batch( array $state, float $deadline ): arra
  */
 function ai4seo_delete_obsolete_title_order_rows( array $state, bool $old_generation ): ?int {
 	$where = $old_generation ? 'generation<{{generation}}' : 'generation={{generation}} AND level<{{level}}';
-	$rows  = ai4seo_post_state_query( 'SELECT generation,direction,level,post_id FROM {{title_rows}} FORCE INDEX (cleanup) WHERE ' . $where . ' LIMIT {{limit}}', $state + array( 'limit' => ai4seo_post_state_batch_size() ), true );
+	$rows  = ai4seo_post_state_query( 'SELECT generation,direction,level,post_id FROM {{title_runs}} FORCE INDEX (cleanup) WHERE ' . $where . ' LIMIT {{limit}}', $state + array( 'limit' => ai4seo_post_state_batch_size() ), true );
 	if ( null === $rows ) {
 		return null;
 	}
@@ -1127,7 +1247,7 @@ function ai4seo_delete_obsolete_title_order_rows( array $state, bool $old_genera
 	}
 	$total = 0;
 	foreach ( $groups as $group ) {
-		$deleted = ai4seo_post_state_query( 'DELETE FROM {{title_rows}} WHERE generation={{generation}} AND direction={{direction}} AND level={{level}} AND post_id IN ({{ids}})', $group );
+		$deleted = ai4seo_post_state_query( 'DELETE FROM {{title_runs}} WHERE generation={{generation}} AND direction={{direction}} AND level={{level}} AND post_id IN ({{ids}})', $group );
 		if ( null === $deleted ) {
 			return null;
 		}
@@ -1148,24 +1268,13 @@ function ai4seo_resolve_title_order_profile( array $args ): ?array {
 			return null;
 		}
 	}
-	if ( isset( $args['scoped_post_ids'] ) || null === ai4seo_post_state_list_cache_key( $args ) || ! ai4seo_can_use_plugin_content() ) {
+	if ( isset( $args['scoped_post_ids'] ) || ! ai4seo_has_uniform_list_edit_permissions( $args ) ) {
 		return null;
 	}
 	$types    = array_values( (array) ( $args['post_types'] ?? array( $args['post_type'] ?? '' ) ) );
 	$statuses = array_values( (array) ( $args['post_status'] ?? array( 'publish', 'future' ) ) );
-	if ( ! $types || ! $statuses || array_diff( $statuses, array( 'publish', 'future', 'draft', 'pending', 'private' ) ) ) {
+	if ( ! $types || ! $statuses || array_diff( $types, ai4seo_title_index_types() ) || array_diff( $statuses, AI4SEO_TITLE_INDEX_STATUSES ) ) {
 		return null;
-	}
-	foreach ( $types as $type ) {
-		$object = get_post_type_object( $type );
-		if ( ! $object || ! $object->map_meta_cap || in_array( $type, array( 'attachment', AI4SEO_TAXONOMY_PROXY_POST_TYPE ), true ) ) {
-			return null;
-		}
-		foreach ( array( 'edit_posts', 'edit_others_posts', 'edit_published_posts', 'edit_private_posts' ) as $cap ) {
-			if ( empty( $object->cap->$cap ) || ! current_user_can( $object->cap->$cap ) ) {
-				return null;
-			}
-		}
 	}
 	$date    = ai4seo_get_bulk_generation_date_filter_state( $args['new_or_existing_filter'] ?? 'both', $args['new_or_existing_filter_reference_timestamp'] ?? 0 );
 	$waiting = ! empty( $args['is_bulk_generation_activated'] ) && ! empty( $args['should_auto_queue_bulk_generation_entries'] ) && ! empty( $args['has_enough_credits'] ) && $date['is_valid'];
@@ -1228,7 +1337,7 @@ function ai4seo_read_title_order_counts( array $state, array $profile, int $dire
  */
 function ai4seo_read_title_order_page( array $args, array $sort, array $result, bool $retry = true ): ?array {
 	$original = $result;
-	if ( 'title' !== $sort['orderby'] && empty( $args['_counts_only'] ) ) {
+	if ( ! ai4seo_get_setting( AI4SEO_SETTING_NATURAL_TITLE_INDEX ) || ( 'title' !== $sort['orderby'] && empty( $args['_counts_only'] ) ) || 'idle' !== ( ai4seo_read_index_maintenance()['phase'] ?? '' ) ) {
 		return null;
 	}
 	$profile = ai4seo_resolve_title_order_profile( $args );
@@ -1271,7 +1380,7 @@ function ai4seo_read_title_order_page( array $args, array $sort, array $result, 
 			}
 			$column = 1 === $profile['context'] ? 'metadata_mask' : 'media_mask';
 			$rows   = ai4seo_post_state_query(
-				'SELECT post_id,post_title FROM {{title_rows}} FORCE INDEX (page) WHERE generation={{generation}} AND direction={{direction}} AND level={{level}} AND run_id={{block}} AND post_type IN ({{types}}) AND post_status IN ({{statuses}}) AND (' . $column . ' & {{bit}})<>0 ORDER BY position LIMIT {{offset}},{{limit}}',
+				'SELECT post_id,post_title FROM ' . ai4seo_title_position_relation( $direction, true ) . ' indexed WHERE generation={{generation}} AND run_id={{block}} AND post_type IN ({{types}}) AND post_status IN ({{statuses}}) AND (' . $column . ' & {{bit}})<>0 ORDER BY position LIMIT {{offset}},{{limit}}',
 				$key + array(
 					'block'  => (int) $block['block_id'],
 					'bit'    => AI4SEO_TITLE_ORDER_BITS[ $status ],
@@ -1302,9 +1411,19 @@ function ai4seo_read_title_order_page( array $args, array $sort, array $result, 
 				wp_cache_delete( $id, 'posts' );
 			}
 		}
-		_prime_post_caches( $result['post_ids'], false, false );
-		if ( ai4seo_filter_editable_post_ids( $result['post_ids'] ) !== $result['post_ids'] ) {
-			return null;
+		$batch_size = 16;
+		$large_page = count( $result['post_ids'] ) > $batch_size;
+		foreach ( array_chunk( $result['post_ids'], $batch_size ) as $ids ) {
+			_prime_post_caches( $ids, false, false );
+			$editable = ai4seo_filter_editable_post_ids( $ids );
+			if ( $large_page ) {
+				foreach ( $ids as $id ) {
+					wp_cache_delete( $id, 'posts' );
+				}
+			}
+			if ( $editable !== $ids ) {
+				return null;
+			}
 		}
 	}
 	do_action( 'ai4seo_post_state_checkpoint', 'title_after_page_read' );
@@ -1321,10 +1440,115 @@ function ai4seo_read_title_order_page( array $args, array $sort, array $result, 
 	return $result;
 }
 
-/** Resume background indexing without attaching full work to a list request. */
-function ai4seo_title_order_cron_job(): void {
-	$result = ai4seo_build_title_order_batch();
-	if ( 'completed' !== $result['status'] && 'heavy_operations_disabled' !== $result['reason'] ) {
-		ai4seo_schedule_background_job_checked( AI4SEO_TITLE_ORDER_CRON_HOOK, 20 );
+/**
+ * Resume background indexing without attaching full work to a list request.
+ *
+ * @param bool $manual Whether a nonce-checked administrator requested this packet.
+ */
+function ai4seo_title_order_cron_job( bool $manual = false ): void {
+	$journal = ai4seo_read_index_maintenance();
+	if ( 'idle' === ( $journal['phase'] ?? '' ) && ( ! $journal['enabled'] || ai4seo_get_setting( AI4SEO_SETTING_NATURAL_TITLE_INDEX ) ) && ! empty( $journal['repair'] ) && ! ai4seo_get_setting( AI4SEO_SETTING_DISABLE_HEAVY_DB_OPERATIONS ) ) {
+		$done = 'completed' === ai4seo_read_environmental_variable( AI4SEO_ENVIRONMENTAL_VARIABLE_POSTS_TABLE_ANALYSIS_STATE, false );
+		if ( ! $done ) {
+			$outcome = null;
+			ai4seo_try_start_posts_table_analysis( false, false, true, $manual, false, false, 'index_repair', $outcome );
+			ai4seo_schedule_background_job_checked( AI4SEO_TITLE_ORDER_CRON_HOOK, 'progressed' === $outcome || 'completed' === $outcome ? 20 : 300 );
+			return;
+		}
+		$next = $journal;
+		unset( $next['repair'] );
+		ai4seo_save_index_maintenance( $journal, $next );
 	}
+	$result = ai4seo_build_title_order_batch();
+	if ( ( 'completed' !== $result['status'] || ( ! empty( ai4seo_read_index_maintenance()['repair'] ) && ! ai4seo_get_setting( AI4SEO_SETTING_DISABLE_HEAVY_DB_OPERATIONS ) ) ) && 'heavy_operations_disabled' !== $result['reason'] ) {
+		ai4seo_schedule_background_job_checked( AI4SEO_TITLE_ORDER_CRON_HOOK, in_array( $result['status'], array( 'blocked', 'deferred' ), true ) ? 300 : 20 );
+	}
+}
+
+/**
+ * Merge two ordered ID lists in bounded windows using the posts column's own collation.
+ *
+ * @param array    $left First ordered list.
+ * @param array    $right Second ordered list.
+ * @param int      $window Maximum IDs read from each side.
+ * @param callable $sort_ids Database sort for a single bounded candidate set.
+ * @return array|null Null on a failed read or if the input order changed during the merge.
+ */
+function ai4seo_merge_legacy_title_ids( array $left, array $right, int $window, callable $sort_ids ): ?array {
+	$merged       = array();
+	$left_offset  = 0;
+	$right_offset = 0;
+	$left_count   = count( $left );
+	$right_count  = count( $right );
+	while ( $left_offset < $left_count && $right_offset < $right_count ) {
+		$left_end  = min( $left_count, $left_offset + $window );
+		$right_end = min( $right_count, $right_offset + $window );
+		$ids       = array_merge( array_slice( $left, $left_offset, $window ), array_slice( $right, $right_offset, $window ) );
+		$page      = $sort_ids( $ids );
+		if ( null === $page || count( $page ) !== count( $ids ) ) {
+			return null;
+		}
+		foreach ( $page as $id ) {
+			if ( $left[ $left_offset ] === $id ) {
+				++$left_offset;
+			} elseif ( $right[ $right_offset ] === $id ) {
+				++$right_offset;
+			} else {
+				return null;
+			}
+			$merged[] = $id;
+			// The next unseen ID on this side may precede the other window's remaining IDs.
+			if ( $left_offset === $left_end || $right_offset === $right_end ) {
+				break;
+			}
+		}
+	}
+	return array_merge( $merged, array_slice( $left, $left_offset ), array_slice( $right, $right_offset ) );
+}
+
+/**
+ * Order a materialized legacy candidate set using the database's title collation.
+ *
+ * @param array  $ids Existing filtered candidate IDs.
+ * @param string $order Ascending or descending.
+ */
+function ai4seo_sort_legacy_list_titles( array $ids, string $order ): array {
+	if ( count( $ids ) < 2 ) {
+		return $ids;
+	}
+	$direction = 'asc' === $order ? 'ASC' : 'DESC';
+	$sort_ids  = static function ( array $packet ) use ( $direction ): ?array {
+		$rows = ai4seo_post_state_query( 'SELECT ID FROM {{posts}} WHERE ID IN ({{ids}}) ORDER BY LEFT(post_title,191) ' . $direction . ',ID DESC', array( 'ids' => $packet ), true );
+		return null === $rows ? null : array_map( 'intval', array_column( $rows, 'ID' ) );
+	};
+	// The table identifier uses one binding. Most filtered lists fit in a single read.
+	$budget = ai4seo_get_database_placeholder_budget() - 1;
+	$runs   = array();
+	foreach ( array_chunk( array_unique( $ids ), $budget ) as $packet ) {
+		$run = $sort_ids( $packet );
+		if ( null === $run ) {
+			ai4seo_content_type_list_read_failures( true );
+			return array();
+		}
+		$runs[] = $run;
+	}
+	$run_count = count( $runs );
+	if ( 1 === $run_count ) {
+		return $runs[0];
+	}
+	$window = min( ai4seo_get_database_chunk_size(), intdiv( $budget, 2 ) );
+	while ( $run_count > 1 ) {
+		$merged = array();
+		for ( $i = 0; $i < $run_count; $i += 2 ) {
+			$run = isset( $runs[ $i + 1 ] ) ? ai4seo_merge_legacy_title_ids( $runs[ $i ], $runs[ $i + 1 ], $window, $sort_ids ) : $runs[ $i ];
+			if ( null === $run ) {
+				ai4seo_content_type_list_read_failures( true );
+				return array();
+			}
+			$merged[] = $run;
+		}
+		$runs      = $merged;
+		$run_count = count( $runs );
+	}
+	return $runs[0];
 }

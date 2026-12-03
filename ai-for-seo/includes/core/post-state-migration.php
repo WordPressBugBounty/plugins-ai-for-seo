@@ -169,10 +169,18 @@ function ai4seo_save_post_state_storage_status( array $previous, array $next ): 
 		if ( null === $title ) {
 			return false;
 		}
-		if ( $title ) {
-			$invalidated              = $title;
-			$invalidated['signature'] = str_repeat( '0', 64 );
-			if ( ! ai4seo_save_title_order_state( $title, $invalidated ) ) {
+		if ( $title && ! ai4seo_save_title_order_state( $title, array() ) ) {
+			return false;
+		}
+		if ( ! empty( $previous['compact'] ) ) {
+			$journal = ai4seo_read_index_maintenance();
+			if ( null === $journal ) {
+				return false;
+			}
+			$cleanup          = $journal;
+			$cleanup['phase'] = 'titles';
+			unset( $cleanup['repair'] );
+			if ( $cleanup !== $journal && ! ai4seo_save_index_maintenance( $journal, $cleanup ) ) {
 				return false;
 			}
 		}
@@ -331,8 +339,12 @@ function ai4seo_import_post_state_packet( array $records, array $expected ): boo
 			$work = array();
 			foreach ( $records as $record ) {
 				if ( isset( $record['kind'] ) ) {
-					$entry  = $record['entry'];
-					$work[] = array( $record['kind'], $record['post_id'], $entry['token'], (int) ( $entry['expires_at'] ?? 0 ), wp_json_encode( $entry ) );
+					$entry = $record['entry'];
+					if ( 1 === $record['kind'] && isset( $entry['retry_at'] ) && ( ! is_int( $entry['retry_at'] ) || $entry['retry_at'] < 0 ) ) {
+						return false;
+					}
+					$expires_at = 1 === $record['kind'] && isset( $entry['retry_at'] ) ? $entry['retry_at'] : ( $entry['expires_at'] ?? 0 );
+					$work[]     = array( $record['kind'], $record['post_id'], $entry['token'], (int) $expires_at, wp_json_encode( $entry ) );
 				} else {
 					$adds[ $record['option'] ][ $record['post_id'] ] = $record['post_type'] ?? ( $types[ $record['post_id'] ] ?? '' );
 				}
@@ -464,6 +476,10 @@ function ai4seo_migrate_post_state_storage_batch( float $budget_seconds = 2.0 ):
 	}
 	try {
 		if ( ! $state ) {
+			$existing_compact = ai4seo_index_table_inventory( array( 'operations', 'analysis' ) );
+			if ( null === $existing_compact || $existing_compact ) {
+				return ai4seo_plugin_update_step_result( 'blocked', 'compact_storage_without_routing' );
+			}
 			$schema = ai4seo_ensure_post_state_schema();
 			$legacy = ! $schema['success'] && 'MyISAM' === ( $schema['engine'] ?? '' );
 			if ( ! $schema['success'] && ! $legacy ) {

@@ -67,7 +67,13 @@ function ai4seo_read_taxonomy_generation_counts( string $taxonomy, bool $active_
 		'f' => 6,
 		'm' => 1,
 	) as $alias => $bucket ) {
-		$flags[] = 'EXISTS (SELECT 1 FROM {{memberships}} s WHERE s.area={{area}} AND s.generation=' . ( $active_only || in_array( $bucket, array( 1, 3 ), true ) ? '{{generation}}' : '0' ) . ' AND s.bucket=' . $bucket . ' AND s.post_id=p.ID) AS ' . $alias;
+		$use_generation = $active_only || in_array( $bucket, array( 1, 3 ), true );
+		$key            = array(
+			'area'       => $values['area'],
+			'bucket'     => $bucket,
+			'generation' => $use_generation ? $state['generation'] : 0,
+		);
+		$flags[]        = 'EXISTS (SELECT 1 FROM ' . ai4seo_membership_relation( $state, $key ) . ' s WHERE s.area={{area}} AND s.generation=' . ( $use_generation ? '{{generation}}' : '0' ) . ' AND s.bucket=' . $bucket . ' AND s.post_id=p.ID) AS ' . $alias;
 	}
 	$rows = ai4seo_post_state_query(
 		'SELECT COALESCE(SUM(c),0) AS complete,COALESCE(SUM((q OR r) AND NOT c),0) AS queued,
@@ -100,7 +106,7 @@ function ai4seo_read_post_state_queue_ids( string $option ): ?array {
 		return null;
 	}
 	$rows = ai4seo_post_state_query(
-		'SELECT m.post_id FROM {{memberships}} m FORCE INDEX (queue_page) WHERE m.area={{area}} AND m.generation={{generation}} AND m.bucket={{bucket}}
+		'SELECT m.post_id FROM {{operative}} m FORCE INDEX (queue_page) WHERE m.area={{area}} AND m.generation={{generation}} AND m.bucket={{bucket}}
 		AND NOT EXISTS (SELECT 1 FROM {{work}} w WHERE w.kind={{kind}} AND w.post_id=m.post_id)
 		ORDER BY m.membership_id LIMIT {{limit}}',
 		$key + array(
@@ -111,7 +117,7 @@ function ai4seo_read_post_state_queue_ids( string $option ): ?array {
 	);
 	if ( array() === $rows ) {
 		// Preserve owned Pending rows: an empty runnable page must not trigger queue cleanup.
-		$rows = ai4seo_post_state_query( 'SELECT post_id FROM {{memberships}} FORCE INDEX (queue_page) WHERE area={{area}} AND generation={{generation}} AND bucket={{bucket}} ORDER BY membership_id LIMIT 1', $key, true );
+		$rows = ai4seo_post_state_query( 'SELECT post_id FROM {{operative}} m FORCE INDEX (queue_page) WHERE area={{area}} AND generation={{generation}} AND bucket={{bucket}} ORDER BY membership_id LIMIT 1', $key, true );
 	}
 	return null === $rows ? null : array_map( 'intval', array_column( $rows, 'post_id' ) );
 }
@@ -135,9 +141,9 @@ function ai4seo_read_post_state_recovery_ids( string $processing, int $limit ): 
 		'rollback' => '%"rollback_requested":true%',
 		'terminal' => '%"terminal_force_overwrite":%',
 	);
-	$leases  = ai4seo_post_state_query( 'SELECT w.post_id FROM {{work}} w WHERE w.kind={{kind}} AND (w.expires_at<={{now}} OR w.payload LIKE {{rollback}} OR w.payload LIKE {{terminal}} OR NOT EXISTS (SELECT 1 FROM {{memberships}} m WHERE m.area=1 AND m.generation=0 AND m.bucket={{kind}} AND m.post_id=w.post_id)) ORDER BY w.work_id LIMIT {{limit}}', $values, true );
+	$leases  = ai4seo_post_state_query( 'SELECT w.post_id FROM {{work}} w WHERE w.kind={{kind}} AND (w.expires_at<={{now}} OR w.payload LIKE {{rollback}} OR w.payload LIKE {{terminal}} OR NOT EXISTS (SELECT 1 FROM {{operative}} m WHERE m.area=1 AND m.generation=0 AND m.bucket={{kind}} AND m.post_id=w.post_id)) ORDER BY w.work_id LIMIT {{limit}}', $values, true );
 	$missing = ai4seo_post_state_query(
-		'SELECT m.post_id FROM {{memberships}} m FORCE INDEX (queue_page) WHERE m.area=1 AND m.generation=0 AND m.bucket={{kind}} AND NOT EXISTS (SELECT 1 FROM {{work}} w WHERE w.kind={{kind}} AND w.post_id=m.post_id) ORDER BY m.membership_id LIMIT {{limit}}',
+		'SELECT m.post_id FROM {{operative}} m FORCE INDEX (queue_page) WHERE m.area=1 AND m.generation=0 AND m.bucket={{kind}} AND NOT EXISTS (SELECT 1 FROM {{work}} w WHERE w.kind={{kind}} AND w.post_id=m.post_id) ORDER BY m.membership_id LIMIT {{limit}}',
 		array(
 			'kind'  => $kind,
 			'limit' => $values['limit'],
@@ -188,7 +194,7 @@ function ai4seo_reconcile_indexed_disabled_queue( ?array &$enabled, ?array $cont
 			}
 			$limit = min( 50, ai4seo_post_state_batch_size() );
 			$rows  = ai4seo_post_state_query(
-				'SELECT membership_id,post_id,bucket FROM {{memberships}} WHERE area=1 AND generation=0 AND bucket IN ({{buckets}}) AND membership_id>{{after}} ORDER BY membership_id LIMIT {{limit}}',
+				'SELECT membership_id,post_id,bucket FROM {{operative}} m WHERE area=1 AND generation=0 AND bucket IN ({{buckets}}) AND membership_id>{{after}} ORDER BY membership_id LIMIT {{limit}}',
 				array(
 					'buckets' => $buckets,
 					'after'   => $after,
@@ -272,7 +278,7 @@ function ai4seo_clear_indexed_pending_pairs( array $pairs, array &$removed, ?cal
 			if ( 'active' !== ( $state['phase'] ?? '' ) || ( null !== $guard && ! $guard() ) ) {
 				return false;
 			}
-			$rows = ai4seo_post_state_query( 'SELECT COALESCE(MAX(membership_id),0) AS last_id FROM {{memberships}}', array(), true );
+			$rows = ai4seo_post_state_query( 'SELECT COALESCE(MAX(membership_id),0) AS last_id FROM {{operative}} m', array(), true );
 			if ( null === $rows || ! isset( $rows[0]['last_id'] ) ) {
 				return false;
 			}
@@ -522,7 +528,7 @@ function ai4seo_find_indexed_auto_queue_candidates( string $context, array $poli
 		// Random selection uses a random starting identity and then an indexed bounded window.
 		// Membership FIFO is unchanged; no global array shuffle or database filesort is required.
 		if ( ! $archive_pass && ! $wrapped && 'random' === $order && ! $cursor ) {
-			$bounds = ai4seo_post_state_query( 'SELECT MIN(post_id) AS lo,MAX(post_id) AS hi FROM {{memberships}} WHERE area={{area}} AND generation={{generation}} AND bucket={{bucket}}', $key, true );
+			$bounds = ai4seo_post_state_query( 'SELECT MIN(post_id) AS lo,MAX(post_id) AS hi FROM ' . ai4seo_membership_relation( $state, $key ) . ' m WHERE area={{area}} AND generation={{generation}} AND bucket={{bucket}}', $key, true );
 			if ( null === $bounds ) {
 				return $result;
 			}
@@ -531,7 +537,7 @@ function ai4seo_find_indexed_auto_queue_candidates( string $context, array $poli
 				$values['cursor'] = wp_rand( (int) $bounds[0]['lo'], (int) $bounds[0]['hi'] );
 			}
 		}
-		$rows = ai4seo_post_state_query( 'SELECT post_id FROM {{memberships}} WHERE area={{area}} AND generation={{generation}} AND bucket={{bucket}} AND post_type IN ({{types}})' . $cursor_sql . ' ORDER BY post_id ' . ( $descending ? 'DESC' : 'ASC' ) . ' LIMIT {{limit}}', $values, true );
+		$rows = ai4seo_post_state_query( 'SELECT post_id FROM ' . ai4seo_membership_relation( $state, $key ) . ' m WHERE area={{area}} AND generation={{generation}} AND bucket={{bucket}} AND post_type IN ({{types}})' . $cursor_sql . ' ORDER BY post_id ' . ( $descending ? 'DESC' : 'ASC' ) . ' LIMIT {{limit}}', $values, true );
 		if ( null === $rows ) {
 			return $result;
 		}

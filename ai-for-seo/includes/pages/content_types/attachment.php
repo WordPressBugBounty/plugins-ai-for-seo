@@ -356,9 +356,7 @@ if ( ! empty( $ai4seo_content_type_list_result['is_optimized'] ) ) {
 	);
 	$ai4seo_filtered_candidate_attachment_post_ids = array_values( array_unique( array_map( 'intval', $ai4seo_filtered_candidate_attachment_post_ids ) ) );
 
-	if ( 'title' === $ai4seo_orderby ) {
-		$ai4seo_sort_value_map = ai4seo_get_content_type_post_title_map( $ai4seo_filtered_candidate_attachment_post_ids );
-	} elseif ( 'seo_progress' === $ai4seo_orderby ) {
+	if ( 'seo_progress' === $ai4seo_orderby ) {
 		$ai4seo_attachment_attributes_coverage_for_sorting         = ai4seo_read_and_analyse_attachment_attributes_coverage( $ai4seo_filtered_candidate_attachment_post_ids, $ai4seo_attachment_coverage_read_succeeded, $ai4seo_list_coverage_issues );
 		$ai4seo_attachment_attributes_coverage_summary_for_sorting = ai4seo_get_attachment_attributes_coverage_summary( $ai4seo_attachment_attributes_coverage_for_sorting );
 		$ai4seo_num_total_attachment_attributes_for_sorting        = ai4seo_get_active_num_attachment_attributes();

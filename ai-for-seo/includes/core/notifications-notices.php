@@ -1513,6 +1513,26 @@ function ai4seo_push_remote_notification( string $notification_index, string $me
 	);
 }
 
+/**
+ * Identify the discount notice that stays visible through its campaign window.
+ *
+ * @param string $notification_index Stored notification index.
+ * @param array  $notification Stored notification fields.
+ * @return bool Whether the notice is the Black Friday 2026 discount.
+ */
+function ai4seo_is_black_friday_2026_notification( string $notification_index, array $notification ): bool {
+	if ( 'discount' !== $notification_index ) {
+		return false;
+	}
+	if ( isset( $notification['discount_name'] ) ) {
+		return 'black-friday-2026' === $notification['discount_name'];
+	}
+	// Older records retained the server's campaign instance and absolute expiry.
+	$expiry = $notification['expire_at'] ?? 0;
+	return is_numeric( $expiry ) && $expiry > 0 && ! empty( $notification['offer_instance'] )
+		&& hash( 'sha256', 'black-friday-2026|' . $expiry ) === $notification['offer_instance'];
+}
+
 
 /**
  * Apply auto-dismissal and expiry rules to one safe notification map.
@@ -1530,7 +1550,10 @@ function ai4seo_apply_notification_lifecycle_state( array &$notifications, int $
 			continue;
 		}
 
-		if ( isset( $notification['time_auto_dismiss'] )
+		$keep_until_expiry = ai4seo_is_black_friday_2026_notification( $notification_index, $notification );
+
+		if ( ! $keep_until_expiry
+			&& isset( $notification['time_auto_dismiss'] )
 			&& $notification['time_auto_dismiss'] > 0
 			&& $current_time >= $notification['time_auto_dismiss']
 			&& empty( $notification['is_permanent'] ) ) {
@@ -1543,7 +1566,7 @@ function ai4seo_apply_notification_lifecycle_state( array &$notifications, int $
 		if ( isset( $notification['expire_at'] )
 			&& is_numeric( $notification['expire_at'] )
 			&& $notification['expire_at'] > 0
-			&& $current_time > $notification['expire_at'] ) {
+			&& ( $keep_until_expiry ? $current_time >= $notification['expire_at'] : $current_time > $notification['expire_at'] ) ) {
 			unset( $notifications[ $notification_index ] );
 			$made_changes = true;
 		}
@@ -1635,11 +1658,12 @@ function ai4seo_get_displayable_notifications(
 
 		// This notification should be displayed.
 		if ( ! empty( $this_notification['read'] ) ) {
-			// Required problems remain actionable after being read and do not consume the ordinary notice limit.
-			$is_required_notification = 'required' === ai4seo_get_notification_category( $this_notification_index, $this_notification );
-			if ( $is_required_notification || $ordinary_read_notification_count < $max_displayable_already_read_notifications ) {
+			// Required notices and the active campaign have display space outside the ordinary read limit.
+			$bypasses_read_limit = 'required' === ai4seo_get_notification_category( $this_notification_index, $this_notification )
+				|| ai4seo_is_black_friday_2026_notification( $this_notification_index, $this_notification );
+			if ( $bypasses_read_limit || $ordinary_read_notification_count < $max_displayable_already_read_notifications ) {
 				$read_displayable_notifications[ $this_notification_index ] = $this_notification;
-				if ( ! $is_required_notification ) {
+				if ( ! $bypasses_read_limit ) {
 					++$ordinary_read_notification_count;
 				}
 			}
@@ -4240,6 +4264,7 @@ function ai4seo_check_discount_notification( $discount, $allow_notification_forc
 
 	$additional_fields = array(
 		'notice_type'                        => 'notice-success',
+		'discount_name'                      => $discount_name,
 		'offer_instance'                     => $instance,
 		'image'                              => $discount_image_url,
 		'show_generic_coupon_text'           => $show_generic_coupon_text,

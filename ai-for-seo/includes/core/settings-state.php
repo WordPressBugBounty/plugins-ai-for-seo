@@ -167,9 +167,10 @@ function ai4seo_get_settings_form_state_tag( ?array $state = null ): string {
  * @param array|null $expected Raw planning state; null captures the state at the first attempt.
  * @param bool       $preserve_defaults Keep explicit defaults for compatibility migrations.
  * @param string     $lock_name Optional advisory lock that must still be owned.
+ * @param array      $source_keys Additional legacy inputs to compare with the same planning snapshot.
  * @return array Status and names of changed settings; no partial persistence on failure.
  */
-function ai4seo_patch_settings( array $changes, ?array $expected = null, bool $preserve_defaults = false, string $lock_name = '' ): array {
+function ai4seo_patch_settings( array $changes, ?array $expected = null, bool $preserve_defaults = false, string $lock_name = '', array $source_keys = array() ): array {
 	foreach ( $changes as $name => $value ) {
 		try {
 			$valid = is_string( $name ) && array_key_exists( $name, AI4SEO_DEFAULT_SETTINGS );
@@ -205,7 +206,7 @@ function ai4seo_patch_settings( array $changes, ?array $expected = null, bool $p
 		}
 		$expected = $expected ?? $raw;
 		// Ownership changes cannot race another administrative settings mutation.
-		$guard_keys = array_unique( array_merge( array_keys( $changes ), array( AI4SEO_SETTING_ENABLE_INCOGNITO_MODE, AI4SEO_SETTING_INCOGNITO_MODE_USER_ID ) ) );
+		$guard_keys = array_unique( array_merge( array_keys( $changes ), $source_keys, array( AI4SEO_SETTING_ENABLE_INCOGNITO_MODE, AI4SEO_SETTING_INCOGNITO_MODE_USER_ID ) ) );
 		foreach ( $guard_keys as $name ) {
 			if ( ai4seo_get_setting_token( $raw, $name ) !== ai4seo_get_setting_token( $expected, $name ) ) {
 				return array(
@@ -243,6 +244,15 @@ function ai4seo_patch_settings( array $changes, ?array $expected = null, bool $p
 				'fields' => array(),
 			);
 		}
+		$index_changed = isset( $changes[ AI4SEO_SETTING_NATURAL_TITLE_INDEX ] ) && ai4seo_normalize_setting_input( AI4SEO_SETTING_NATURAL_TITLE_INDEX, $raw[ AI4SEO_SETTING_NATURAL_TITLE_INDEX ] ?? false ) !== $changes[ AI4SEO_SETTING_NATURAL_TITLE_INDEX ];
+		if ( $index_changed ) {
+			// Keep the activation identity in the same CAS as the switch. A rapid off/on cannot reuse the former index.
+			if ( $changes[ AI4SEO_SETTING_NATURAL_TITLE_INDEX ] ) {
+				$replacement['_natural_title_index_activation'] = wp_generate_uuid4();
+			} else {
+				unset( $replacement['_natural_title_index_activation'] );
+			}
+		}
 		$result = $replacement === $raw ? true : ai4seo_compare_and_swap_option_snapshot( AI4SEO_SETTINGS_OPTION_NAME, $snapshot, $replacement, true );
 		if ( true === $result ) {
 			$tokens = array();
@@ -251,6 +261,10 @@ function ai4seo_patch_settings( array $changes, ?array $expected = null, bool $p
 			}
 			ai4seo_reset_settings_request_cache_for_current_site();
 			ai4seo_init_settings();
+			if ( $index_changed ) {
+				ai4seo_force_bump_content_type_list_cache_version();
+				ai4seo_schedule_background_job_checked( AI4SEO_TITLE_ORDER_CRON_HOOK, 1 );
+			}
 			return array(
 				'status' => 'saved',
 				'fields' => array_keys( $changes ),

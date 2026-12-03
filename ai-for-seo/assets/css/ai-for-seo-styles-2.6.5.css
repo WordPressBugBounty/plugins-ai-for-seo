@@ -3297,6 +3297,26 @@ input.ai4seo-select-all-checkbox[type="checkbox"]:indeterminate::before {
 	white-space: nowrap;
 }
 
+.ai4seo-last-count-tooltip .ai4seo-icon-with-tooltip {
+	display: inline-flex;
+	margin-left: 0;
+	vertical-align: -.125em;
+}
+
+.ai4seo-last-count-tooltip .ai4seo-icon-with-tooltip svg {
+	display: block;
+	width: 1em !important;
+	height: 1em !important;
+	margin-top: 0 !important;
+}
+
+.ai4seo-tooltip.ai4seo-tooltip-portal.ai4seo-filter-count-popup {
+	min-width: min(16rem, calc(100vw - 40px));
+	max-width: min(20rem, calc(100vw - 40px));
+	padding: .65rem .85rem;
+	text-align: left;
+}
+
 /* type: module - Content listings: the search area grows, while child controls keep fixed caps for post/media alignment. */
 .ai4seo-content-list-controls__search {
 	flex: 1 1 auto;
@@ -3960,25 +3980,107 @@ a.ai4seo-help-resource-card:focus-visible {
 	}
 }
 
-/* type: module — help troubleshooting: separates support sections without overusing the large global spacer. */
-.ai4seo-troubleshooting-section-gap {
-	clear: both;
-	margin-top: 2rem;
+/* type: module — help troubleshooting */
+.ai4seo-troubleshooting-sections {
+	display: grid;
+	grid-template-columns: minmax(0, 1fr);
+	gap: 2rem;
 }
 
-/* type: module — help troubleshooting: action buttons already create visual height, so the next card only needs a modest gap. */
-.ai4seo-troubleshooting-section-gap-after-action {
-	margin-top: .5rem;
+.ai4seo-troubleshooting-sections > .ai4seo-form {
+	display: flex;
+	flex-direction: column;
+	align-items: flex-start;
+	margin: 0;
+	padding: 0;
 }
 
-/* type: module — help troubleshooting: separates the saved debug-output controls from manual debug operations. */
-.ai4seo-troubleshooting-section-gap-after-debug-settings {
-	margin-top: 3rem;
+.ai4seo-troubleshooting-sections .ai4seo-form-section {
+	width: 100%;
+	box-sizing: border-box;
+	margin: 0;
 }
 
-/* type: module — help troubleshooting: keep card-to-action spacing explicit for the debug operations form. */
-.ai4seo-debug-operation-submit-button {
+.ai4seo-troubleshooting-sections .ai4seo-form-section + .ai4seo-button {
 	top: 0 !important;
+	margin: 1rem 0 0;
+}
+
+.ai4seo-troubleshooting-settings-card > .ai4seo-debug-settings-warning {
+	margin: 0;
+	padding-block: 1rem;
+}
+
+.ai4seo-troubleshooting-faq > h3 {
+	margin-top: 0;
+}
+
+.ai4seo-troubleshooting-faq .ai4seo-faq-section-holder {
+	display: flex;
+	flex-direction: column;
+	gap: 1rem;
+}
+
+.ai4seo-troubleshooting-faq .ai4seo-accordion-holder {
+	margin: 0;
+}
+
+.ai4seo-background-activity .ai4seo-form-item {
+	padding: 1rem 1.5rem;
+}
+
+.ai4seo-background-activity .ai4seo-form-item-label {
+	margin-bottom: 0;
+}
+
+.ai4seo-background-activity .ai4seo-icon-with-tooltip svg {
+	margin-top: 0 !important;
+}
+
+.ai4seo-help-maintenance-details {
+	display: inline;
+}
+
+.ai4seo-help-maintenance-details > summary {
+	margin-inline-start: .5rem;
+}
+
+.ai4seo-background-activity p {
+	margin: .25rem 0;
+}
+
+/* type: module — help troubleshooting status */
+.ai4seo-help-activity-status {
+	display: inline-flex;
+	align-items: baseline;
+	gap: .4em;
+}
+
+.ai4seo-help-activity-status > .ai4seo-icon {
+	align-self: flex-start;
+	flex-shrink: 0;
+	fill: currentColor;
+	margin: .2em 0 0;
+}
+
+.ai4seo-help-activity-status-success {
+	color: #008800;
+}
+
+.ai4seo-help-activity-status-warning {
+	color: var(--ai4seo-orange-dark);
+}
+
+.ai4seo-help-activity-status-error {
+	color: #b32d2e;
+}
+
+.ai4seo-help-activity-status-paused {
+	color: var(--ai4seo-gray-dark);
+}
+
+.ai4seo-help-activity-status-working {
+	color: var(--ai4seo-blue-dark);
 }
 
 /* type: module — help troubleshooting: keeps debug-log content away from the card header while preserving scroll behavior. */
@@ -5009,6 +5111,17 @@ div.ai4seo-latest-activity-item-text {
 	flex-grow: 1;
 	color: #555;
 	overflow: hidden;
+}
+
+.ai4seo-latest-activity-fields,
+.ai4seo-latest-activity-fields > summary {
+	display: inline;
+}
+
+.ai4seo-latest-activity-fields > summary {
+	cursor: pointer;
+	color: var(--wp-admin-theme-color, #2271b1);
+	text-decoration: underline;
 }
 
 /* type: content — Dashboard → Overview layout */
@@ -6650,7 +6763,7 @@ div.ai4seo-notice.ai4seo-image-only-notification {
 /* Offer image banners retain their actions below the image at every viewport width. */
 div.ai4seo-notice.ai4seo-image-only-notification > .ai4seo-buttons-wrapper {
 	background: #fff;
-	margin: 0;
+	margin: 0 !important;
 	padding: 1rem;
 	display: flex;
 	flex-wrap: wrap;
@@ -7187,8 +7300,7 @@ div.ai4seo-money-back-guarantee-notice > div.ai4seo-money-back-guarantee-signatu
 /* type: module - help module */
 .ai4seo-help-debug-log-buttons {
 	justify-content: flex-start;
-	margin-top: 1rem;
-	margin-bottom: 1rem;
+	margin: 1rem 0 0;
 }
 
 /* type: module — modal */

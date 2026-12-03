@@ -2141,8 +2141,18 @@ echo "<div class='ai4seo-form ai4seo-unsaved-changes-warnings'>";
 				echo '</div>';
 
 
-				// === AI4SEO_SETTING_ENABLE_RENDER_LEVEL_ALT_TEXT_INJECTION ========================================================== \\
+				// Optional natural title sorting for eligible content types.
 
+				$ai4seo_index_input = ai4seo_get_prefixed_input_name( AI4SEO_SETTING_NATURAL_TITLE_INDEX );
+				echo "<hr class='ai4seo-form-item-divider ai4seo-is-advanced-setting'>";
+				echo '<div id="ai4seo-natural-title-index" class="ai4seo-form-item ai4seo-is-advanced-setting">';
+				echo '<label for="' . esc_attr( $ai4seo_index_input ) . '">' . esc_html__( 'Natural title sorting with an index', 'ai-for-seo' ) . '</label>';
+				echo '<div class="ai4seo-form-item-input-wrapper"><label for="' . esc_attr( $ai4seo_index_input ) . '">';
+				echo '<input type="checkbox" class="ai4seo-single-checkbox" id="' . esc_attr( $ai4seo_index_input ) . '" name="' . esc_attr( $ai4seo_index_input ) . '" value="1" ' . checked( ai4seo_get_setting( AI4SEO_SETTING_NATURAL_TITLE_INDEX ), true, false ) . ' /> ';
+				echo esc_html__( 'Use natural sorting in content lists', 'ai-for-seo' ) . '</label>';
+				echo '<p class="ai4seo-form-item-description">' . esc_html__( 'When you sort by title in the plugin’s Posts, Pages, Products or other enabled public post type lists, numbered titles can appear in natural order, for example Article 2 before Article 10. Media and taxonomy lists are excluded. The index uses additional database space. While it is being built, or when a view cannot use it, lists use simple title sorting.', 'ai-for-seo' ) . '</p></div></div>';
+
+				// === AI4SEO_SETTING_ENABLE_RENDER_LEVEL_ALT_TEXT_INJECTION ========================================================== \\
 				$ai4seo_this_setting_name         = AI4SEO_SETTING_ENABLE_RENDER_LEVEL_ALT_TEXT_INJECTION;
 				$ai4seo_this_setting_input_name   = ai4seo_get_prefixed_input_name( $ai4seo_this_setting_name );
 				$ai4seo_this_setting_input_value  = ai4seo_get_setting( $ai4seo_this_setting_name );

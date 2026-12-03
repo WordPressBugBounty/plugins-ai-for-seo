@@ -137,12 +137,12 @@ function ai4seo_read_active_metadata_resolved_view( int $post_id ): array {
 	}
 	$previous_suppress_errors = $wpdb->suppress_errors( true );
 	try {
-		// Read one overflow sentinel so oversized rows and row sets remain distinguishable from valid data.
+		// Preserve the connection charset for text. NULL and an extra row identify size and count overflows.
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching -- Bounded authoritative storage read, intentionally bypassing postmeta caches.
 		$rows = $wpdb->get_results(
 			$wpdb->prepare(
-				"SELECT meta_id, meta_key, LEFT(BINARY meta_value, %d) AS meta_value FROM $wpdb->postmeta WHERE post_id = %d AND BINARY meta_key = BINARY %s ORDER BY meta_id ASC LIMIT %d",
-				AI4SEO_ACTIVE_METADATA_MAX_ROW_BYTES + 1,
+				"SELECT meta_id, meta_key, CASE WHEN OCTET_LENGTH(meta_value) <= %d THEN meta_value ELSE NULL END AS meta_value FROM $wpdb->postmeta WHERE post_id = %d AND BINARY meta_key = BINARY %s ORDER BY meta_id ASC LIMIT %d",
+				AI4SEO_ACTIVE_METADATA_MAX_ROW_BYTES,
 				$post_id,
 				AI4SEO_POST_META_ACTIVE_METADATA_META_KEY,
 				AI4SEO_ACTIVE_METADATA_MAX_ROWS + 1
@@ -216,7 +216,7 @@ function ai4seo_delete_redundant_active_metadata_row( int $post_id, array $row, 
 	// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching -- Exact row and survivor bytes guard deletion; caches are invalidated below.
 	$result = $wpdb->query(
 		$wpdb->prepare(
-			"DELETE redundant FROM $wpdb->postmeta AS redundant INNER JOIN $wpdb->postmeta AS survivor ON survivor.meta_id = %d AND survivor.post_id = %d AND BINARY survivor.meta_key = BINARY %s AND BINARY survivor.meta_value = BINARY %s WHERE redundant.meta_id = %d AND redundant.post_id = %d AND BINARY redundant.meta_key = BINARY %s AND BINARY redundant.meta_value = BINARY %s AND redundant.meta_id <> survivor.meta_id",
+			"DELETE redundant FROM $wpdb->postmeta AS redundant INNER JOIN $wpdb->postmeta AS survivor ON survivor.meta_id = %d AND survivor.post_id = %d AND BINARY survivor.meta_key = BINARY %s AND BINARY CONVERT(survivor.meta_value USING utf8mb4) = BINARY CONVERT(%s USING utf8mb4) WHERE redundant.meta_id = %d AND redundant.post_id = %d AND BINARY redundant.meta_key = BINARY %s AND BINARY CONVERT(redundant.meta_value USING utf8mb4) = BINARY CONVERT(%s USING utf8mb4) AND redundant.meta_id <> survivor.meta_id",
 			$survivor_id,
 			$post_id,
 			$key,

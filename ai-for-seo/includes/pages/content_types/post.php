@@ -308,9 +308,7 @@ if ( ! empty( $ai4seo_content_type_list_result['is_optimized'] ) ) {
 	$ai4seo_filtered_candidate_post_ids = array_values( array_unique( array_map( 'intval', $ai4seo_filtered_candidate_post_ids ) ) );
 	$ai4seo_sort_value_map              = array();
 
-	if ( 'title' === $ai4seo_orderby ) {
-		$ai4seo_sort_value_map = ai4seo_get_content_type_post_title_map( $ai4seo_filtered_candidate_post_ids );
-	} elseif ( 'seo_progress' === $ai4seo_orderby ) {
+	if ( 'seo_progress' === $ai4seo_orderby ) {
 		$ai4seo_sort_value_map = ai4seo_read_percentage_of_available_metadata_by_post_ids( $ai4seo_filtered_candidate_post_ids, 0, $ai4seo_metadata_coverage_read_succeeded, $ai4seo_metadata_field_states_by_post_ids, $ai4seo_list_coverage_issues );
 	}
 
@@ -498,11 +496,20 @@ if ( ! $ai4seo_all_posts ) {
 	$ai4seo_remove_filters_button_html = ai4seo_get_content_type_remove_filters_button_html( $ai4seo_filter_context );
 
 	echo '<p>';
+	if ( '' !== $ai4seo_filter_context['filter_text'] && 'all' !== $ai4seo_filter_status ) {
+		printf(
+			/* translators: 1: post type plural name, 2: selected status filter label. */
+			esc_html__( 'No %1$s match your search in %2$s.', 'ai-for-seo' ),
+			esc_html( $ai4seo_translated_post_type_plural ),
+			esc_html( $ai4seo_filter_context['status_options'][ $ai4seo_filter_status ] ),
+		);
+	} else {
 		printf(
 			/* translators: %s: post type plural name */
 			esc_html__( 'No %s found.', 'ai-for-seo' ),
 			esc_html( $ai4seo_translated_post_type_plural ),
 		);
+	}
 
 	if ( $ai4seo_remove_filters_button_html ) {
 		echo ' ';

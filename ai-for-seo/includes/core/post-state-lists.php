@@ -61,7 +61,7 @@ function ai4seo_post_state_list_predicates( array $args ): ?array {
 		$key                      = ai4seo_post_state_key( $option, 1, $state );
 		$values[ 'g_' . $status ] = $key['generation'];
 		$values[ 'b_' . $status ] = $key['bucket'];
-		$predicates[ $status ]    = 'EXISTS (SELECT 1 FROM {{memberships}} s WHERE s.area=1 AND s.generation={{g_' . $status . '}} AND s.bucket={{b_' . $status . '}} AND s.post_id=p.ID)';
+		$predicates[ $status ]    = 'EXISTS (SELECT 1 FROM ' . ai4seo_membership_relation( $state, $key ) . ' s WHERE s.area=1 AND s.generation={{g_' . $status . '}} AND s.bucket={{b_' . $status . '}} AND s.post_id=p.ID)';
 	}
 	$hidden = $predicates['hidden'];
 	foreach ( $predicates as $status => $predicate ) {
@@ -113,7 +113,11 @@ function ai4seo_resolve_indexed_content_type_list( array $args ): array {
 	$cache     = ai4seo_is_environmental_variable_cache_available( AI4SEO_ENVIRONMENTAL_VARIABLE_POST_STATE_LIST_CACHE )
 		? ai4seo_read_environmental_variable( AI4SEO_ENVIRONMENTAL_VARIABLE_POST_STATE_LIST_CACHE ) : array();
 	if ( null !== $cache_key && isset( $cache[ $slot ] ) && $cache[ $slot ]['key'] === $cache_key && $cache[ $slot ]['expires'] > time() ) {
-		return $cache[ $slot ]['result'];
+		// A completed background edit can change filter readiness within the cache lifetime.
+		$current = ai4seo_read_content_type_status_snapshot( $args['content_context'] ?? AI4SEO_BULK_GENERATION_QUEUE_CONTEXT_METADATA );
+		if ( ( $cache[ $slot ]['result']['status_snapshot']['fingerprint'] ?? '' ) === $current['fingerprint'] ) {
+			return $cache[ $slot ]['result'];
+		}
 	}
 	$failures = ai4seo_content_type_list_read_failures();
 	$result   = ai4seo_resolve_uncached_indexed_content_type_list( $args );
@@ -141,6 +145,34 @@ function ai4seo_read_post_state_list_counts( array $args ): array {
 	unset( $args['orderby'], $args['order'], $args['current_page'], $args['per_page'] );
 	$args['_counts_only'] = true;
 	return ai4seo_resolve_indexed_content_type_list( $args )['status_counts'];
+}
+
+/**
+ * Check whether every matching object has the same editable status for this user.
+ *
+ * @param array $args Requested content types and list context.
+ */
+function ai4seo_has_uniform_list_edit_permissions( array $args ): bool {
+	if ( ! ai4seo_can_use_plugin_content() || ! ai4seo_has_stable_content_type_capabilities( $args ) ) {
+		return false;
+	}
+	$types   = (array) ( $args['post_types'] ?? array( $args['post_type'] ?? '' ) );
+	$privacy = (int) get_option( 'wp_page_for_privacy_policy' );
+	if ( $privacy && in_array( get_post_type( $privacy ), $types, true ) && ! current_user_can( 'manage_privacy_options' ) ) {
+		return false;
+	}
+	foreach ( $types as $type ) {
+		$object = get_post_type_object( $type );
+		if ( ! $object || ! $object->map_meta_cap || in_array( $type, array( 'revision', AI4SEO_TAXONOMY_PROXY_POST_TYPE ), true ) ) {
+			return false;
+		}
+		foreach ( array( 'edit_posts', 'edit_others_posts', 'edit_published_posts', 'edit_private_posts' ) as $cap ) {
+			if ( empty( $object->cap->$cap ) || ! current_user_can( $object->cap->$cap ) ) {
+				return false;
+			}
+		}
+	}
+	return (bool) $types;
 }
 
 /**
@@ -248,8 +280,9 @@ function ai4seo_post_state_list_cache_key( array $args ): ?string {
 	if ( null === $version || null === $state || 'active' !== ( $state['phase'] ?? '' ) ) {
 		return null;
 	}
-	$title_state = ai4seo_read_title_order_state();
-	if ( null === $title_state || ( $title_state && array() !== ai4seo_post_state_query( 'SELECT post_id FROM {{work}} WHERE kind={{kind}} LIMIT 1', array( 'kind' => AI4SEO_TITLE_ORDER_WORK_KIND ), true ) ) ) {
+	$title_state = ai4seo_get_setting( AI4SEO_SETTING_NATURAL_TITLE_INDEX ) ? ai4seo_read_title_order_state() : array();
+	if ( null === $title_state || ( $title_state && ( ai4seo_title_order_signature() !== $title_state['signature'] || 'idle' !== ( ai4seo_read_index_maintenance()['phase'] ?? '' )
+		|| array() !== ai4seo_post_state_query( 'SELECT post_id FROM {{work}} WHERE kind={{kind}} LIMIT 1', array( 'kind' => AI4SEO_TITLE_ORDER_WORK_KIND ), true ) ) ) ) {
 		return null;
 	}
 	$user         = wp_get_current_user();
@@ -333,12 +366,11 @@ function ai4seo_resolve_uncached_indexed_content_type_list( array $args ): array
 		ai4seo_content_type_list_read_failures( true );
 		return $result;
 	}
-	$types      = (array) ( $args['post_types'] ?? array( $args['post_type'] ?? '' ) );
-	$complex    = ! empty( $args['filter_language'] ) || ! empty( $args['disabled_taxonomy_terms'] ) || ! empty( $args['disabled_wpml_language_codes'] ) || ! ai4seo_can_edit_others_posts_for_post_types( $types ) || ! ai4seo_has_stable_content_type_capabilities( $args );
+	$complex    = ! empty( $args['filter_language'] ) || ! empty( $args['disabled_taxonomy_terms'] ) || ! empty( $args['disabled_wpml_language_codes'] ) || ! ai4seo_has_uniform_list_edit_permissions( $args );
 	$title_page = ai4seo_read_title_order_page( $args, $sort, $result );
 	if ( null !== $title_page ) {
 		$result = $title_page;
-	} elseif ( $complex || 'id' !== $sort['orderby'] ) {
+	} elseif ( $complex || 'seo_progress' === $sort['orderby'] ) {
 		$failures = ai4seo_content_type_list_read_failures();
 		$resolved = ai4seo_read_post_state_list_runs( $args, $parts, $sort, $status, $per_page, $page );
 		if ( null === $resolved ) {
@@ -370,7 +402,9 @@ function ai4seo_resolve_uncached_indexed_content_type_list( array $args ): array
 			'offset' => ( $result['current_page'] - 1 ) * $per_page,
 			'limit'  => $per_page,
 		);
-		$rows                   = ! empty( $args['_counts_only'] ) ? array() : ai4seo_post_state_query( 'SELECT p.ID FROM {{posts}} p WHERE ' . $parts['where'] . ' AND (' . $parts['statuses'][ $status ] . ') ORDER BY p.ID ' . ( 'asc' === $sort['order'] ? 'ASC' : 'DESC' ) . ' LIMIT {{offset}},{{limit}}', $values, true );
+		$direction              = 'asc' === $sort['order'] ? 'ASC' : 'DESC';
+		$order_sql              = 'title' === $sort['orderby'] ? 'LEFT(p.post_title,191) ' . $direction . ',p.ID DESC' : 'p.ID ' . $direction;
+		$rows                   = ! empty( $args['_counts_only'] ) ? array() : ai4seo_post_state_query( 'SELECT p.ID FROM {{posts}} p WHERE ' . $parts['where'] . ' AND (' . $parts['statuses'][ $status ] . ') ORDER BY ' . $order_sql . ' LIMIT {{offset}},{{limit}}', $values, true );
 		if ( null === $rows ) {
 			ai4seo_content_type_list_read_failures( true );
 			return $result;
@@ -406,13 +440,7 @@ function ai4seo_resolve_uncached_indexed_content_type_list( array $args ): array
 function ai4seo_read_post_state_list_runs( array $args, array $parts, array $sort, string $status, int $per_page, int $page ): ?array {
 	$counts_only      = ! empty( $args['_counts_only'] );
 	$sort_by_progress = ! $counts_only && 'seo_progress' === $sort['orderby'];
-	$title_state      = array();
-	if ( ! $counts_only && 'title' === $sort['orderby'] ) {
-		$title_state = ai4seo_read_post_state_list_title_checkpoint();
-		if ( null === $title_state ) {
-			return null;
-		}
-	}
+	// Exceptional profiles use the same database order for the whole filtered inventory.
 	$version = $counts_only || 'id' === $sort['orderby'] ? array() : ai4seo_get_raw_option_snapshot( AI4SEO_CONTENT_TYPE_LIST_CACHE_VERSION_OPTION_NAME );
 	if ( null === $version ) {
 		ai4seo_content_type_list_read_failures( true );
@@ -434,7 +462,7 @@ function ai4seo_read_post_state_list_runs( array $args, array $parts, array $sor
 	for ( $pass = 0; $pass < ( $sort_by_progress ? 2 : 1 ); ++$pass ) {
 		$pass_counts    = array_fill_keys( array_keys( $parts['statuses'] ), 0 );
 		$pass_histogram = array();
-		$packets        = ai4seo_iterate_post_state_list_packets( $args, $parts, $sort, $status, $title_state );
+		$packets        = ai4seo_iterate_post_state_list_packets( $args, $parts, $sort, $status );
 		foreach ( $packets as $packet ) {
 			foreach ( $packet['rows'] as $row ) {
 				foreach ( $pass_counts as $key => $count ) {
@@ -610,22 +638,17 @@ function ai4seo_read_post_state_list_title_checkpoint(): ?array {
  * @param array  $parts SQL predicates.
  * @param array  $sort Normalized order.
  * @param string $status Selected status.
- * @param array  $title_state Ready title checkpoint, empty for ID traversal.
  * @return Generator Packets; returns false after a diagnosed failure.
  */
-function ai4seo_iterate_post_state_list_packets( array $args, array $parts, array $sort, string $status, array $title_state = array() ): Generator {
-	$context  = $args['content_context'] ?? AI4SEO_BULK_GENERATION_QUEUE_CONTEXT_METADATA;
-	$failures = ai4seo_content_type_list_read_failures();
-	// SQL-only filters do not alter the existing certified capability profile.
-	$permission_args = $args;
-	foreach ( array( 'filter_text', 'author_not_in', 'post_mime_types', 'scoped_post_ids', 'new_or_existing_filter' ) as $key ) {
-		unset( $permission_args[ $key ] );
-	}
-	$uniform_permissions = null !== ai4seo_resolve_title_order_profile( $permission_args );
+function ai4seo_iterate_post_state_list_packets( array $args, array $parts, array $sort, string $status ): Generator {
+	$context             = $args['content_context'] ?? AI4SEO_BULK_GENERATION_QUEUE_CONTEXT_METADATA;
+	$failures            = ai4seo_content_type_list_read_failures();
+	$uniform_permissions = ai4seo_has_uniform_list_edit_permissions( $args );
 	$row_bytes           = $uniform_permissions
 		? ( 'title' === $sort['orderby'] ? 'OCTET_LENGTH(p.post_title)+4096' : '4096' )
 		: 'OCTET_LENGTH(p.post_content)+OCTET_LENGTH(p.post_excerpt)+OCTET_LENGTH(p.post_content_filtered)+OCTET_LENGTH(p.post_title)+OCTET_LENGTH(p.to_ping)+OCTET_LENGTH(p.pinged)+4096';
 	$descending          = 'seo_progress' === $sort['orderby'] || ( 'id' === $sort['orderby'] && 'desc' === $sort['order'] );
+	$use_title_cursor    = 'title' === $sort['orderby'] && empty( $args['_counts_only'] );
 	$after               = null;
 	do {
 		$values = $parts['values'] + array( 'limit' => ai4seo_post_state_batch_size() );
@@ -633,20 +656,15 @@ function ai4seo_iterate_post_state_list_packets( array $args, array $parts, arra
 		$from   = '{{posts}} p FORCE INDEX (PRIMARY)';
 		$order  = 'p.ID ' . ( $descending ? 'DESC' : 'ASC' );
 		$cursor = '';
-		if ( $title_state ) {
-			// The page index seeks past earlier blocks, including on very deep pages.
-			// The explicit run_id lower bound also avoids tuple-range optimizer regressions.
-			$from    = '{{title_rows}} t FORCE INDEX (page) STRAIGHT_JOIN {{posts}} p ON p.ID=t.post_id';
-			$where  .= ' AND t.generation={{title_generation}} AND t.direction={{title_direction}} AND t.level={{title_level}} AND t.run_id>={{title_block}} AND (t.run_id>{{title_block}} OR t.position>{{title_position}})';
-			$values += array(
-				'title_generation' => $title_state['generation'],
-				'title_direction'  => 'asc' === $sort['order'] ? 1 : 2,
-				'title_level'      => $title_state['level'],
-				'title_block'      => $after['run_id'] ?? 0,
-				'title_position'   => $after['position'] ?? 0,
-			);
-			$order   = 't.run_id,t.position';
-			$cursor  = 't.run_id,t.position,';
+		if ( $use_title_cursor ) {
+			$from   = '{{posts}} p';
+			$cursor = 'LEFT(p.post_title,191) AS sort_title,';
+			$order  = 'LEFT(p.post_title,191) ' . ( 'asc' === $sort['order'] ? 'ASC' : 'DESC' ) . ',p.ID DESC';
+			if ( null !== $after ) {
+				$where               .= ' AND (LEFT(p.post_title,191)' . ( 'asc' === $sort['order'] ? '>' : '<' ) . '{{last_title}} OR (LEFT(p.post_title,191)={{last_title}} AND p.ID<{{last_id}}))';
+				$values['last_title'] = $after['sort_title'];
+				$values['last_id']    = (int) $after['ID'];
+			}
 		} elseif ( null !== $after ) {
 			$where          .= $descending ? ' AND p.ID<{{after}}' : ' AND p.ID>{{after}}';
 			$values['after'] = $after;
@@ -668,7 +686,7 @@ function ai4seo_iterate_post_state_list_packets( array $args, array $parts, arra
 		if ( ! $ids ) {
 			break;
 		}
-		$after = $title_state ? end( $rows ) : end( $ids );
+		$after = $use_title_cursor ? end( $rows ) : end( $ids );
 		try {
 			if ( ! ai4seo_read_post_state_list_packet_statuses( $rows, $parts, $args ) ) {
 				return false;
@@ -729,16 +747,6 @@ function ai4seo_iterate_post_state_list_packets( array $args, array $parts, arra
 		}
 		do_action( 'ai4seo_post_state_checkpoint', 'after_list_packet' );
 	} while ( true );
-	if ( $title_state ) {
-		$current = ai4seo_read_post_state_list_title_checkpoint();
-		if ( null === $current ) {
-			return false;
-		}
-		if ( $current !== $title_state ) {
-			ai4seo_content_type_list_read_failures( true, 'changed' );
-			return false;
-		}
-	}
 	return true;
 }
 
@@ -760,20 +768,38 @@ function ai4seo_read_post_state_list_packet_statuses( array &$rows, array $parts
 			$conditions[] = '(generation={{g_' . $status . '}} AND bucket={{b_' . $status . '}})';
 		}
 	}
-	$memberships = ai4seo_post_state_query(
-		'SELECT post_id,generation,bucket FROM {{memberships}} FORCE INDEX (post_lookup) WHERE post_id IN ({{ids}}) AND area=1 AND (' . implode( ' OR ', $conditions ) . ')',
-		$parts['values'] + array( 'ids' => array_map( 'intval', array_column( $rows, 'ID' ) ) ),
-		true
-	);
-	if ( null === $memberships ) {
-		ai4seo_content_type_list_read_failures( true );
+	$state = ai4seo_read_post_state_storage_status();
+	if ( null === $state ) {
 		return false;
 	}
 	$memberships_by_id = array();
-	foreach ( $memberships as $membership ) {
-		$key = $membership['generation'] . ':' . $membership['bucket'];
-		if ( isset( $statuses_by_key[ $key ] ) ) {
-			$memberships_by_id[ (int) $membership['post_id'] ][ $statuses_by_key[ $key ] ] = true;
+	if ( ! empty( $state['compact'] ) ) {
+		$context = $args['content_context'] ?? AI4SEO_BULK_GENERATION_QUEUE_CONTEXT_METADATA;
+		$options = ai4seo_get_content_type_status_option_names( $context );
+		$found   = ai4seo_read_post_state_for_ids( array_column( $rows, 'ID' ), array_values( $options ) );
+		if ( null === $found ) {
+			return false;
+		}
+		foreach ( $options as $status => $option ) {
+			foreach ( $found[ $option ] as $id => $type ) {
+				$memberships_by_id[ $id ][ $status ] = true;
+			}
+		}
+	} else {
+		$memberships = ai4seo_post_state_query(
+			'SELECT post_id,generation,bucket FROM {{memberships}} FORCE INDEX (post_lookup) WHERE post_id IN ({{ids}}) AND area=1 AND (' . implode( ' OR ', $conditions ) . ')',
+			$parts['values'] + array( 'ids' => array_map( 'intval', array_column( $rows, 'ID' ) ) ),
+			true
+		);
+		if ( null === $memberships ) {
+			ai4seo_content_type_list_read_failures( true );
+			return false;
+		}
+		foreach ( $memberships as $membership ) {
+			$key = $membership['generation'] . ':' . $membership['bucket'];
+			if ( isset( $statuses_by_key[ $key ] ) ) {
+				$memberships_by_id[ (int) $membership['post_id'] ][ $statuses_by_key[ $key ] ] = true;
+			}
 		}
 	}
 	$date    = ai4seo_get_bulk_generation_date_filter_state( $args['new_or_existing_filter'] ?? 'both', $args['new_or_existing_filter_reference_timestamp'] ?? 0 );

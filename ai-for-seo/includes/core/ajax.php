@@ -1126,7 +1126,10 @@ function ai4seo_get_content_type_status_filters() {
 	}
 
 	// Hydrated status links may preserve only explicit routing fields, such as WPML's admin language parameter.
-	$hidden_fields = ai4seo_get_content_type_status_filter_hydration_hidden_fields( $raw_hidden_fields );
+	$hidden_fields       = ai4seo_get_content_type_status_filter_hydration_hidden_fields( $raw_hidden_fields );
+	$refresh_counts      = '1' === sanitize_key( wp_unslash( $_REQUEST['refresh_counts'] ?? '' ) );
+	$pending_fingerprint = $refresh_counts && is_string( $_REQUEST['pending_fingerprint'] ?? null )
+		? sanitize_key( wp_unslash( $_REQUEST['pending_fingerprint'] ) ) : '';
 
 	// Media lists derive all scope from attachment settings so client data cannot broaden the count query.
 	if ( AI4SEO_BULK_GENERATION_QUEUE_CONTEXT_ATTACHMENT_ATTRIBUTES === $content_context ) {
@@ -1139,6 +1142,8 @@ function ai4seo_get_content_type_status_filters() {
 		$hydration_result                     = ai4seo_get_content_type_status_filter_hydration_result(
 			array(
 				'content_context'              => AI4SEO_BULK_GENERATION_QUEUE_CONTEXT_ATTACHMENT_ATTRIBUTES,
+				'refresh_counts'               => $refresh_counts,
+				'pending_fingerprint'          => $pending_fingerprint,
 				'post_types'                   => ai4seo_get_supported_attachment_post_types( true ),
 				'post_status'                  => array( 'publish', 'future', 'inherit' ),
 				'post_mime_types'              => ai4seo_get_allowed_attachment_mime_types(),
@@ -1174,10 +1179,16 @@ function ai4seo_get_content_type_status_filters() {
 	}
 
 	// Metadata lists count the requested supported post type only, with disabled authors applied server-side.
+	if ( ai4seo_get_enforced_disabled_taxonomy_terms() ) {
+		ai4seo_send_ajax_success( array( 'reload_required' => true ) );
+		return;
+	}
 	$metadata_credits_costs_per_post = ai4seo_calculate_metadata_credits_cost_per_post();
 	$hydration_result                = ai4seo_get_content_type_status_filter_hydration_result(
 		array(
 			'content_context'                            => AI4SEO_BULK_GENERATION_QUEUE_CONTEXT_METADATA,
+			'refresh_counts'                             => $refresh_counts,
+			'pending_fingerprint'                        => $pending_fingerprint,
 			'post_type'                                  => $post_type,
 			'post_status'                                => array( 'publish', 'future' ),
 			'author_not_in'                              => ai4seo_get_disabled_post_author_ids(),
@@ -1958,36 +1969,12 @@ function ai4seo_visit_generated_data_post_id_pages_by_post_types(
 	}
 
 	$database_chunk_size = ai4seo_get_database_chunk_size();
-	$legacy_bindings     = ai4seo_get_legacy_active_metadata_database_query_bindings();
-
-	if ( $database_chunk_size <= 0 || ! $legacy_bindings ) {
-		return new WP_Error(
-			784322923,
-			esc_html__( 'Could not verify generated metadata before resetting it. Please try again.', 'ai-for-seo' )
-		);
+	if ( $database_chunk_size <= 0 ) {
+		return new WP_Error( 784322923, esc_html__( 'Could not verify generated metadata before resetting it. Please try again.', 'ai-for-seo' ) );
 	}
 
 	$post_id_cursor = 0;
-	$metadata_keys  = array(
-		AI4SEO_POST_META_ACTIVE_METADATA_META_KEY,
-		AI4SEO_POST_META_GENERATED_DATA_META_KEY,
-		AI4SEO_POST_META_POST_CONTENT_SUMMARY_META_KEY,
-	);
-
 	while ( $post_id_cursor < $high_water_post_id ) {
-		$query_bindings = array_merge(
-			$legacy_bindings,
-			array(
-				'posts_table'        => ai4seo_database_identifier_binding( 'table.posts' ),
-				'post_types'         => ai4seo_database_list_binding( '%s', $post_types ),
-				'post_id_cursor'     => ai4seo_database_scalar_binding( '%d', $post_id_cursor ),
-				'high_water_post_id' => ai4seo_database_scalar_binding( '%d', $high_water_post_id ),
-				'metadata_keys'      => ai4seo_database_list_binding( '%s', $metadata_keys ),
-				'query_limit'        => ai4seo_database_scalar_binding( '%d', $database_chunk_size ),
-			)
-		);
-
-		// Match the migration reader's text REGEXP operands and case-sensitive legacy ownership rule.
 		$post_ids_query = ai4seo_prepare_database_query(
 			'SELECT DISTINCT p.ID
 			FROM {{posts_table}} AS p
@@ -1995,28 +1982,18 @@ function ai4seo_visit_generated_data_post_id_pages_by_post_types(
 			WHERE p.post_type IN ({{post_types}})
 			AND p.ID > {{post_id_cursor}}
 			AND p.ID <= {{high_water_post_id}}
-			AND (
-				pm.meta_key IN ({{metadata_keys}})
-				OR (
-					(
-						pm.meta_key LIKE {{legacy_pattern_0}} OR
-						pm.meta_key LIKE {{legacy_pattern_1}} OR
-						pm.meta_key LIKE {{legacy_pattern_2}} OR
-						pm.meta_key LIKE {{legacy_pattern_3}} OR
-						pm.meta_key LIKE {{legacy_pattern_4}} OR
-						pm.meta_key LIKE {{legacy_pattern_5}} OR
-						pm.meta_key LIKE {{legacy_pattern_6}} OR
-						pm.meta_key LIKE {{legacy_pattern_7}} OR
-						pm.meta_key LIKE {{legacy_pattern_8}} OR
-						pm.meta_key LIKE {{legacy_pattern_9}}
-					)
-					AND CONVERT(pm.meta_key USING utf8mb4) COLLATE utf8mb4_bin
-						REGEXP CONVERT({{legacy_key_regexp}} USING utf8mb4)
-				)
-			)
+			AND pm.meta_key = {{generated_key}}
 			ORDER BY p.ID ASC
 			LIMIT {{query_limit}}',
-			$query_bindings
+			array(
+				'posts_table'        => ai4seo_database_identifier_binding( 'table.posts' ),
+				'postmeta_table'     => ai4seo_database_identifier_binding( 'table.postmeta' ),
+				'post_types'         => ai4seo_database_list_binding( '%s', $post_types ),
+				'post_id_cursor'     => ai4seo_database_scalar_binding( '%d', $post_id_cursor ),
+				'high_water_post_id' => ai4seo_database_scalar_binding( '%d', $high_water_post_id ),
+				'generated_key'      => ai4seo_database_scalar_binding( '%s', AI4SEO_POST_META_GENERATED_DATA_META_KEY ),
+				'query_limit'        => ai4seo_database_scalar_binding( '%d', $database_chunk_size ),
+			)
 		);
 
 		if ( false === $post_ids_query ) {
@@ -2603,6 +2580,54 @@ function ai4seo_remove_post_ids_from_generation_status_options_under_lock( array
 
 
 /**
+ * Clear only active fields that still match their recorded generation before discarding history.
+ *
+ * @param array         $post_ids Owners of the generated snapshots on this page.
+ * @param callable|null $ownership_checkpoint Reset fence renewal callback.
+ * @return bool Whether all active changes were verified.
+ */
+function ai4seo_clear_matching_generated_metadata( array $post_ids, ?callable $ownership_checkpoint ): bool {
+	foreach ( $post_ids as $post_id ) {
+		if ( ! ai4seo_run_generated_data_reset_ownership_checkpoint( $ownership_checkpoint ) ) {
+			return false;
+		}
+
+		$generated = ai4seo_read_authoritative_generated_data_details_for_post( $post_id, $read_ok );
+		if ( ! $read_ok ) {
+			return false;
+		}
+		if ( ! $generated['generated_data'] ) {
+			continue;
+		}
+		$active = ai4seo_read_authoritative_active_metadata_postmeta_snapshot( $post_id, $read_ok );
+		if ( ! $read_ok ) {
+			return false;
+		}
+		// Keep changed fields, manual siblings and legacy values without trustworthy provenance.
+		$remaining = array_diff_assoc( $active['active_metadata'], $generated['generated_data'] );
+		if ( $remaining === $active['active_metadata'] ) {
+			continue;
+		}
+		if ( ! ai4seo_run_generated_data_reset_ownership_checkpoint( $ownership_checkpoint ) ) {
+			return false;
+		}
+		if ( ! $remaining ) {
+			if ( ! ai4seo_delete_owned_active_metadata_postmeta_row( $post_id, $active['meta_id'], $active['raw_value'] ) ) {
+				return false;
+			}
+		} else {
+			$raw = wp_json_encode( $remaining, JSON_UNESCAPED_UNICODE );
+			if ( ! is_string( $raw ) || ! ai4seo_compare_and_swap_postmeta_row( $active['meta_id'], $post_id, AI4SEO_POST_META_ACTIVE_METADATA_META_KEY, $active['raw_value'], $raw, $active['raw_value'] )
+				|| true !== ai4seo_active_metadata_postmeta_row_matches_exact_value( $post_id, $active['meta_id'], $raw ) ) {
+				return false;
+			}
+		}
+	}
+	return ai4seo_run_generated_data_reset_ownership_checkpoint( $ownership_checkpoint );
+}
+
+
+/**
  * Resets generated data for specific post IDs and selected post types.
  *
  * @param array         $post_ids Generated-data post IDs.
@@ -2644,7 +2669,6 @@ function ai4seo_reset_generated_data_for_post_ids(
 	$database_chunk_size     = ai4seo_get_database_chunk_size();
 	$post_id_chunks          = 0 < $database_chunk_size ? array_chunk( $post_ids, $database_chunk_size ) : array();
 	$postmeta_keys_to_delete = array(
-		AI4SEO_POST_META_ACTIVE_METADATA_META_KEY,
 		AI4SEO_POST_META_GENERATED_DATA_META_KEY,
 		AI4SEO_POST_META_POST_CONTENT_SUMMARY_META_KEY,
 	);
@@ -2654,14 +2678,7 @@ function ai4seo_reset_generated_data_for_post_ids(
 	}
 
 	foreach ( $post_id_chunks as $this_post_id_chunk ) {
-		$legacy_delete_succeeded = ai4seo_run_generated_data_reset_database_operation(
-			static function () use ( $this_post_id_chunk ): bool {
-				return ai4seo_delete_legacy_active_metadata_for_post_ids( $this_post_id_chunk );
-			},
-			$ownership_checkpoint
-		);
-
-		if ( ! $legacy_delete_succeeded ) {
+		if ( ! ai4seo_clear_matching_generated_metadata( $this_post_id_chunk, $ownership_checkpoint ) ) {
 			if ( ! $post_id_transition_lock_is_held ) {
 				ai4seo_schedule_generated_data_reset_rebuild();
 			}
@@ -3448,25 +3465,14 @@ function ai4seo_get_generated_data_reset_processing_claim_lease_option_names(): 
 function ai4seo_reset_all_generated_data_under_ownership( ?callable $ownership_checkpoint = null ) {
 	global $wpdb;
 
-	$legacy_delete_succeeded = ai4seo_run_generated_data_reset_database_operation(
-		static function (): bool {
-			return ai4seo_delete_all_legacy_active_metadata();
-		},
-		$ownership_checkpoint
-	);
-
-	if ( ! $legacy_delete_succeeded ) {
-		return new WP_Error( 784322903, esc_html__( 'Database error while resetting metadata.', 'ai-for-seo' ) );
-	}
-
 	$postmeta_keys_to_delete = array(
-		AI4SEO_POST_META_ACTIVE_METADATA_META_KEY      => 784322906,
 		AI4SEO_POST_META_GENERATED_DATA_META_KEY       => 784322904,
 		AI4SEO_POST_META_POST_CONTENT_SUMMARY_META_KEY => 784322905,
 	);
 
 	foreach ( $postmeta_keys_to_delete as $meta_key => $error_code ) {
-		if ( ! ai4seo_delete_all_postmeta_for_meta_key( $meta_key, $ownership_checkpoint ) ) {
+		$before_delete = AI4SEO_POST_META_GENERATED_DATA_META_KEY === $meta_key ? 'ai4seo_clear_matching_generated_metadata' : null;
+		if ( ! ai4seo_delete_all_postmeta_for_meta_key( $meta_key, $ownership_checkpoint, $before_delete ) ) {
 			return new WP_Error( $error_code, esc_html__( 'Database error while resetting metadata.', 'ai-for-seo' ) );
 		}
 	}
@@ -3921,15 +3927,38 @@ function ai4seo_reset_plugin_data() {
 
 		$reset_metadata_post_types = ai4seo_read_generated_data_reset_post_types_from_request();
 
-		if ( ! $reset_metadata_is_full_reset && $has_reset_metadata_post_types_parameter && ! $reset_metadata_post_types ) {
+		if ( $has_reset_metadata_post_types_parameter && ! $reset_metadata_post_types ) {
 			ai4seo_send_ajax_error( esc_html__( 'Please select at least one entry type.', 'ai-for-seo' ), 784322907 );
 			wp_die();
 		}
 
-		if ( $reset_metadata_is_full_reset ) {
-			$reset_metadata_post_types = array();
+		if ( $has_reset_metadata_post_types_parameter ) {
+			// Selecting every displayed type still owns only those explicit types.
+			$reset_metadata_is_full_reset = false;
 		}
 	}
+
+	$accepted         = array();
+	$do_reset_indexes = isset( $_POST['ai4seo_reset_indexes'] ) && 'true' === sanitize_text_field( wp_unslash( $_POST['ai4seo_reset_indexes'] ) );
+	if ( $do_reset_indexes ) {
+		$request  = isset( $_POST['index_request'] ) && is_string( $_POST['index_request'] ) ? sanitize_text_field( wp_unslash( $_POST['index_request'] ) ) : null;
+		$previous = isset( $_POST['previous_request'] ) && is_string( $_POST['previous_request'] ) ? sanitize_text_field( wp_unslash( $_POST['previous_request'] ) ) : null;
+		if ( null === $request || null === $previous || ! ai4seo_request_index_reset( $request, $previous ) ) {
+			ai4seo_send_ajax_error( esc_html__( 'Please reload Troubleshooting and confirm the reset. Another operation may already be running.', 'ai-for-seo' ), 736912571 );
+			return;
+		}
+		$accepted[] = __( 'Title index and analysis data reset requested', 'ai-for-seo' );
+		ai4seo_schedule_background_job_checked( AI4SEO_TITLE_ORDER_CRON_HOOK, 20 );
+	}
+
+	// A later failure must identify the choices that have already taken effect.
+	$send_reset_error = static function ( string $message, int $code ) use ( &$accepted ) {
+		if ( $accepted ) {
+			/* translators: %s: Reset operations already accepted by this request. */
+			$message .= ' ' . sprintf( __( 'Already accepted: %s.', 'ai-for-seo' ), implode( ', ', $accepted ) );
+		}
+		ai4seo_send_ajax_error( $message, $code );
+	};
 
 	// remove caches.
 	if ( isset( $_POST['ai4seo_reset_cache'] ) && 'true' === $_POST['ai4seo_reset_cache'] ) {
@@ -3937,25 +3966,27 @@ function ai4seo_reset_plugin_data() {
 
 		if ( is_wp_error( $cache_reset_result ) ) {
 			ai4seo_debug_message( 984321721, 'Could not complete the exclusively fenced cache reset: ' . $cache_reset_result->get_error_message(), true );
-			ai4seo_send_ajax_error(
+			$send_reset_error(
 				$cache_reset_result->get_error_message(),
 				(int) $cache_reset_result->get_error_code()
 			);
 			wp_die();
 		}
+		$accepted[] = __( 'Reset cache', 'ai-for-seo' );
 	}
 
 	// ai4seo_reset_notifications.
 	if ( isset( $_POST['ai4seo_reset_notifications'] ) && 'true' === $_POST['ai4seo_reset_notifications'] ) {
 		// remove all notifications.
 		ai4seo_remove_all_notifications();
+		$accepted[] = __( 'Reset notifications', 'ai-for-seo' );
 	}
 
 	// remove environmental variables.
 	if ( $do_reset_environmental_variables ) {
 		if ( ! ai4seo_delete_all_environmental_variables() ) {
 			ai4seo_debug_message( 984321711, 'Could not reset environmental variables because persistent state changed or database storage failed.', true );
-			ai4seo_send_ajax_error(
+			$send_reset_error(
 				esc_html__( 'Could not reset internal data. Please try again.', 'ai-for-seo' ),
 				784322910
 			);
@@ -3963,10 +3994,11 @@ function ai4seo_reset_plugin_data() {
 		}
 
 		ai4seo_robhub_api()->delete_all_environmental_variables();
+		$accepted[] = __( 'Reset environmental variables', 'ai-for-seo' );
 
 		if ( ! $do_reset_settings && ! ai4seo_reconcile_bulk_generation_date_filter_reference_timestamp( $bulk_generation_reference_timestamp ) ) {
 			ai4seo_debug_message( 728217659, 'Could not reconcile the SEO Autopilot date-filter reference timestamp after resetting environmental variables.', true );
-			ai4seo_send_ajax_error(
+			$send_reset_error(
 				esc_html__( 'Could not restore the SEO Autopilot date-filter reference after resetting internal data. Please save the SEO Autopilot settings again.', 'ai-for-seo' ),
 				728217659
 			);
@@ -3987,7 +4019,7 @@ function ai4seo_reset_plugin_data() {
 
 			$wpdb->last_error = $settings_reset_database_error;
 			ai4seo_debug_message( 984321716, 'Could not reset plugin settings. Database error: ' . $settings_reset_database_error, true );
-			ai4seo_send_ajax_error( esc_html__( 'Database error while resetting settings.', 'ai-for-seo' ), 784322915 );
+			$send_reset_error( esc_html__( 'Database error while resetting settings.', 'ai-for-seo' ), 784322915 );
 			wp_die();
 		}
 
@@ -3995,11 +4027,12 @@ function ai4seo_reset_plugin_data() {
 		$ai4seo_settings                 = AI4SEO_DEFAULT_SETTINGS;
 		$ai4seo_are_settings_initialized = true;
 		ai4seo_store_settings_request_cache_for_current_site();
+		$accepted[] = __( 'Reset plugin settings', 'ai-for-seo' );
 
 		// Resetting settings restores Auto, so its recovery history must restart even when internal data is retained.
 		if ( ! ai4seo_update_environmental_variable( AI4SEO_ENVIRONMENTAL_VARIABLE_ATTACHMENT_BASE64_RECOVERY_STREAK, 0 ) ) {
 			ai4seo_debug_message( 709071006, 'Could not clear the attachment recovery streak after resetting settings.', true );
-			ai4seo_send_ajax_error(
+			$send_reset_error(
 				esc_html__( 'Settings were reset, but the image recovery history could not be reset. Please try again.', 'ai-for-seo' ),
 				709071006
 			);
@@ -4017,7 +4050,7 @@ function ai4seo_reset_plugin_data() {
 
 		if ( is_wp_error( $metadata_reset_result ) ) {
 			ai4seo_debug_message( 984321719, 'Could not complete the exclusively fenced generated-data reset: ' . $metadata_reset_result->get_error_message(), true );
-			ai4seo_send_ajax_error(
+			$send_reset_error(
 				$metadata_reset_result->get_error_message(),
 				(int) $metadata_reset_result->get_error_code()
 			);
@@ -4025,8 +4058,14 @@ function ai4seo_reset_plugin_data() {
 		}
 	}
 
-	// tidy up.
-	ai4seo_tidy_up();
+	if ( $do_reset_indexes ) {
+		ai4seo_title_order_cron_job( true );
+	}
+
+	// Tidy up the plugin after resetting other data.
+	if ( ! $do_reset_indexes || count( $accepted ) > 1 || $do_reset_metadata ) {
+		ai4seo_check_and_handle_plugin_update( true );
+	}
 
 	ai4seo_send_ajax_success();
 }

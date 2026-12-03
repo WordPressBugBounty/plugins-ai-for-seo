@@ -173,7 +173,7 @@ function ai4seo_prepare_taxonomy_metadata_generation_content_data( int $post_id 
 		if ( ! $ok ) {
 			return new WP_Error( 'taxonomy_description_unavailable' );
 		}
-		$body            = ai4seo_mb_substr( sanitize_text_field( $body ), 0, 4000 );
+		$body            = ai4seo_mb_substr( $body, 0, 4000 );
 		$title           = sanitize_text_field( $context['name'] );
 		$archive_context = 'Page kind: taxonomy archive. Describe the archive topic, not an individual item. Taxonomy: ' . sanitize_text_field( $context['label'] )
 		. '. Archive title: ' . $title . '. Parent topics: ' . implode( ' > ', array_reverse( $parents ) ) . '. ';

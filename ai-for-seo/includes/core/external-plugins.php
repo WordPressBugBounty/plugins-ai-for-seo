@@ -409,7 +409,9 @@ function ai4seo_is_plugin_or_theme_active( $identifier ): bool {
 				break;
 
 			case AI4SEO_THIRD_PARTY_PLUGIN_ALL_IN_ONE_SEO:
-				$check_this_file_path  = 'all-in-one-seo-pack/all_in_one_seo_pack.php';
+				$check_this_file_path  = is_plugin_active( 'all-in-one-seo-pack-pro/all_in_one_seo_pack.php' )
+					? 'all-in-one-seo-pack-pro/all_in_one_seo_pack.php'
+					: 'all-in-one-seo-pack/all_in_one_seo_pack.php';
 				$check_this_class_name = 'AIOSEO\Plugin\AIOSEO';
 				break;
 

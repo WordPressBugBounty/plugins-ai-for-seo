@@ -159,15 +159,11 @@ function ai4seo_get_attachment_url( $attachment_post_id ): ?string {
 		return null;
 	}
 
-	// check if it's an attachment.
 	if ( 'attachment' === $attachment_post->post_type ) {
-		// check url of the attachment.
-		$ai4seo_attachment_url = wp_get_attachment_url( $attachment_post_id );
-	} else {
-		$ai4seo_attachment_url = get_the_guid( $attachment_post );
+		return wp_get_attachment_url( $attachment_post_id );
 	}
 
-	return $ai4seo_attachment_url;
+	return get_the_guid( $attachment_post );
 }
 
 

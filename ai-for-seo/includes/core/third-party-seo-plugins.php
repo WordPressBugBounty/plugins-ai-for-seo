@@ -513,7 +513,10 @@ function ai4seo_read_third_party_metadata_sync_snapshot( int $post_id, string $p
 	$issues    = array();
 	$succeeded = false;
 	try {
-		$rows = ai4seo_read_third_party_seo_plugin_metadata_by_post_ids( $provider, array( $post_id ), $succeeded, $issues );
+		// Sync fingerprints compare stored columns, including an intentionally cleared title or description.
+		$rows = AI4SEO_THIRD_PARTY_PLUGIN_ALL_IN_ONE_SEO === $provider
+			? ai4seo_read_all_in_one_seo_metadata_by_post_ids( array( $post_id ), $succeeded, $issues )
+			: ai4seo_read_third_party_seo_plugin_metadata_by_post_ids( $provider, array( $post_id ), $succeeded, $issues );
 	} catch ( Throwable $throwable ) {
 		$rows      = array();
 		$succeeded = false;
@@ -3485,6 +3488,13 @@ function ai4seo_get_any_third_party_seo_plugin_keyphrase( int $post_id ): string
 	$active_supported_third_party_seo_plugins = ai4seo_get_active_third_party_seo_plugin_details();
 
 	foreach ( $active_supported_third_party_seo_plugins as $this_third_party_seo_plugin_identifier => $this_third_party_seo_plugin_details ) {
+		if ( AI4SEO_THIRD_PARTY_PLUGIN_ALL_IN_ONE_SEO === $this_third_party_seo_plugin_identifier ) {
+			$keyword_rows = ai4seo_read_all_in_one_seo_keyword_rows( array( $post_id ) );
+			if ( ! empty( $keyword_rows[ $post_id ]['focus-keyphrase'] ) ) {
+				return $keyword_rows[ $post_id ]['focus-keyphrase'];
+			}
+			continue;
+		}
 		if ( empty( $this_third_party_seo_plugin_details['generation-field-postmeta-keys'] )
 			|| empty( $this_third_party_seo_plugin_details['generation-field-postmeta-keys']['focus-keyphrase'] ) ) {
 			continue;
@@ -3569,6 +3579,18 @@ function ai4seo_read_third_party_seo_plugin_key_phrases( array $post_ids ): ?arr
 	$key_phrases = array();
 
 	foreach ( $active_supported_third_party_seo_plugins as $this_third_party_seo_plugin_identifier => $this_third_party_seo_plugin_details ) {
+		if ( AI4SEO_THIRD_PARTY_PLUGIN_ALL_IN_ONE_SEO === $this_third_party_seo_plugin_identifier ) {
+			$keyword_rows = ai4seo_read_all_in_one_seo_keyword_rows( array_diff( $sanitized_post_ids, array_keys( $key_phrases ) ) );
+			if ( null === $keyword_rows ) {
+				return null;
+			}
+			foreach ( $keyword_rows as $id => $row ) {
+				if ( '' !== $row['focus-keyphrase'] ) {
+					$key_phrases[ $id ] = $row['focus-keyphrase'];
+				}
+			}
+			continue;
+		}
 		if ( empty( $this_third_party_seo_plugin_details['generation-field-postmeta-keys'] )
 			|| empty( $this_third_party_seo_plugin_details['generation-field-postmeta-keys']['focus-keyphrase'] ) ) {
 			continue;

@@ -254,36 +254,30 @@ function ai4seo_get_subscription_upgrade_prompt_tag( string $plan, string $promp
 			);
 
 			if ( $ai4seo_plan_has_higher_tier ) {
-				$ai4seo_upgrade_text = sprintf(
-					/* translators: %1$s: Subscription plan name wrapped in bold markup. %2$s: Character limit. */
-					esc_html__( 'Upgrade to %1$s or higher to enter up to %2$s chars.', 'ai-for-seo' ),
-					$ai4seo_plan_name_html,
-					$ai4seo_custom_instructions_subscription_length_limit_formatted
-				);
+				/* translators: %1$s: Subscription plan name wrapped in bold markup. %2$s: Character limit. */
+				$ai4seo_upgrade_template = esc_html__( 'Upgrade to %1$s or higher to enter up to %2$s chars.', 'ai-for-seo' );
 			} else {
-				$ai4seo_upgrade_text = sprintf(
-					/* translators: %1$s: Subscription plan name wrapped in bold markup. %2$s: Character limit. */
-					esc_html__( 'Upgrade to %1$s to enter up to %2$s chars.', 'ai-for-seo' ),
-					$ai4seo_plan_name_html,
-					$ai4seo_custom_instructions_subscription_length_limit_formatted
-				);
+				/* translators: %1$s: Subscription plan name wrapped in bold markup. %2$s: Character limit. */
+				$ai4seo_upgrade_template = esc_html__( 'Upgrade to %1$s to enter up to %2$s chars.', 'ai-for-seo' );
 			}
+
+			$ai4seo_upgrade_text = sprintf(
+				$ai4seo_upgrade_template,
+				$ai4seo_plan_name_html,
+				$ai4seo_custom_instructions_subscription_length_limit_formatted
+			);
 			break;
 		case 'use_this_feature':
 		default:
 			if ( $ai4seo_plan_has_higher_tier ) {
-				$ai4seo_upgrade_text = sprintf(
-					/* translators: %s: Subscription plan name wrapped in bold markup. */
-					esc_html__( 'Upgrade to %s or higher to use this feature.', 'ai-for-seo' ),
-					$ai4seo_plan_name_html
-				);
+				/* translators: %s: Subscription plan name wrapped in bold markup. */
+				$ai4seo_upgrade_template = esc_html__( 'Upgrade to %s or higher to use this feature.', 'ai-for-seo' );
 			} else {
-				$ai4seo_upgrade_text = sprintf(
-					/* translators: %s: Subscription plan name wrapped in bold markup. */
-					esc_html__( 'Upgrade to %s to use this feature.', 'ai-for-seo' ),
-					$ai4seo_plan_name_html
-				);
+				/* translators: %s: Subscription plan name wrapped in bold markup. */
+				$ai4seo_upgrade_template = esc_html__( 'Upgrade to %s to use this feature.', 'ai-for-seo' );
 			}
+
+			$ai4seo_upgrade_text = sprintf( $ai4seo_upgrade_template, $ai4seo_plan_name_html );
 			break;
 	}
 

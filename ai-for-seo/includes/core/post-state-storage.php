@@ -19,8 +19,24 @@ function ai4seo_validate_post_state_storage_status( $state ): bool {
 	if ( array() === $state ) {
 		return true;
 	}
-	if ( ! is_array( $state ) || array_diff( array_keys( $state ), array( 'version', 'phase', 'generation', 'source', 'offset', 'row', 'digest', 'manifest', 'analysis', 'repair', 'error', 'export', 'work_revision', 'export_work_revision', 'reader', 'building_generation', 'retired_generation', 'published_progress', 'live_invalidated' ) ) ) {
+	if ( ! is_array( $state ) || array_diff( array_keys( $state ), array( 'version', 'phase', 'generation', 'source', 'offset', 'row', 'digest', 'manifest', 'analysis', 'repair', 'error', 'export', 'work_revision', 'export_work_revision', 'reader', 'building_generation', 'retired_generation', 'published_progress', 'live_invalidated', 'compact', 'compact_copy', 'resetting_analysis' ) ) ) {
 		return false;
+	}
+	if ( ( isset( $state['compact_copy'] ) && ( 'active' !== ( $state['phase'] ?? '' ) || isset( $state['compact'] ) ) )
+		|| ( isset( $state['resetting_analysis'] ) && ( 'active' !== ( $state['phase'] ?? '' ) || empty( $state['compact'] ) || ! is_string( $state['resetting_analysis'] ) || ! wp_is_uuid( $state['resetting_analysis'], 4 ) ) ) ) {
+		return false;
+	}
+	if ( isset( $state['compact'] ) && true !== $state['compact'] ) {
+		return false;
+	}
+	if ( isset( $state['compact_copy'] ) ) {
+		$cursor = $state['compact_copy'];
+		if ( ! is_array( $cursor ) || array_keys( $cursor ) !== array( 'bucket', 'after', 'verify' )
+			|| false === ai4seo_normalize_option_post_id( $cursor['after'], true )
+			|| false === ai4seo_normalize_option_post_id( $cursor['bucket'] )
+			|| $cursor['bucket'] > 19 || ! is_bool( $cursor['verify'] ) ) {
+			return false;
+		}
 	}
 	if ( isset( $state['reader'] ) && ( ! in_array( $state['phase'] ?? '', array( 'import', 'verify' ), true ) || ! AI4SEO_Post_State_Reader::validate_cursor( $state['reader'] ) ) ) {
 		return false;
@@ -82,10 +98,18 @@ function ai4seo_read_post_state_storage_status(): ?array {
 	if ( null === $snapshot || ( $snapshot['exists'] && ! is_array( $snapshot['value'] ) ) ) {
 		return null;
 	}
-	$state = $snapshot['value'][ AI4SEO_ENVIRONMENTAL_VARIABLE_POST_STATE_STORAGE ] ?? array();
-	if ( ! ai4seo_validate_post_state_storage_status( $state ) ) {
-		return null;
-	}
+	$overrides = $snapshot['value'] ?? array();
+	$state     = array_key_exists( AI4SEO_ENVIRONMENTAL_VARIABLE_POST_STATE_STORAGE, $overrides ) ? $overrides[ AI4SEO_ENVIRONMENTAL_VARIABLE_POST_STATE_STORAGE ] : array();
+	return ai4seo_validate_post_state_storage_status( $state ) ? ai4seo_normalize_post_state_storage_status( $state ) : null;
+}
+
+/**
+ * Normalize the numeric fields used to read and compare a validated checkpoint.
+ *
+ * @param array $state Validated storage checkpoint.
+ * @return array
+ */
+function ai4seo_normalize_post_state_storage_status( array $state ): array {
 	if ( $state ) {
 		foreach ( array( 'version', 'generation', 'source', 'offset', 'row' ) as $key ) {
 			$state[ $key ] = (int) $state[ $key ];
@@ -94,6 +118,10 @@ function ai4seo_read_post_state_storage_status(): ?array {
 			if ( isset( $state[ $key ] ) ) {
 				$state[ $key ] = (int) $state[ $key ];
 			}
+		}
+		if ( isset( $state['compact_copy'] ) ) {
+			$state['compact_copy']['bucket'] = (int) $state['compact_copy']['bucket'];
+			$state['compact_copy']['after']  = (int) $state['compact_copy']['after'];
 		}
 		if ( isset( $state['reader'] ) ) {
 			$state['reader'] = AI4SEO_Post_State_Reader::normalize_cursor( $state['reader'] );
@@ -144,17 +172,33 @@ function ai4seo_post_state_batch_size(): int {
  * @return string|false
  */
 function ai4seo_post_state_sql( string $template, array $values = array() ) {
+	if ( false !== strpos( $template, '{{operative}}' ) ) {
+		$routing = ai4seo_read_post_state_storage_status();
+		if ( null === $routing ) {
+			return false;
+		}
+		if ( ! empty( $routing['compact'] ) ) {
+			$template = preg_replace( '/(\{\{operative}} [a-z]+) FORCE INDEX \([a-z_]+\)/', '$1', $template );
+		}
+		$template = str_replace( '{{operative}}', ai4seo_membership_relation( $routing, array( 'generation' => 0 ) ), $template );
+	}
 	$bindings = array();
 	$tables   = array(
-		'memberships'  => 'post_memberships',
-		'totals'       => 'post_totals',
-		'work'         => 'post_work',
-		'title_rows'   => 'post_title_rows',
-		'title_blocks' => 'post_title_blocks',
-		'title_counts' => 'post_title_counts',
-		'posts'        => 'posts',
-		'options'      => 'options',
-		'meta'         => 'postmeta',
+		'analysis'        => 'post_analysis',
+		'type_names'      => 'post_type_names',
+		'operations'      => 'post_operations',
+		'title_runs'      => 'post_title_runs',
+		'title_source'    => 'post_title_source',
+		'title_positions' => 'post_title_positions',
+		'memberships'     => 'post_memberships',
+		'totals'          => 'post_totals',
+		'work'            => 'post_work',
+		'title_rows'      => 'post_title_rows',
+		'title_blocks'    => 'post_title_blocks',
+		'title_counts'    => 'post_title_counts',
+		'posts'           => 'posts',
+		'options'         => 'options',
+		'meta'            => 'postmeta',
 	);
 	$invalid  = false;
 	// The shared compiler requires a distinct binding per occurrence, including identifiers.
@@ -260,9 +304,11 @@ function ai4seo_post_state_insert_rows( string $table, array $rows, string $mode
 /**
  * Create and verify the schema before changing storage routing.
  *
+ * @param string $verify_only Inspect one existing table without creating it.
+ *
  * @return array Success and a diagnostic reason, never credentials or SQL payloads.
  */
-function ai4seo_ensure_post_state_schema(): array {
+function ai4seo_ensure_post_state_schema( string $verify_only = '' ): array {
 	$definitions   = array(
 		'memberships' => 'membership_id bigint unsigned NOT NULL AUTO_INCREMENT, area tinyint unsigned NOT NULL, generation bigint unsigned NOT NULL, bucket tinyint unsigned NOT NULL, post_id bigint unsigned NOT NULL, post_type varchar(20) NOT NULL,
 			PRIMARY KEY (membership_id), UNIQUE KEY membership (area,generation,bucket,post_id),
@@ -290,7 +336,7 @@ function ai4seo_ensure_post_state_schema(): array {
 			'expiry'       => 'kind,expires_at',
 		),
 	);
-	return ai4seo_ensure_post_state_schema_tables( $definitions, $expected_keys );
+	return '' === $verify_only ? ai4seo_ensure_post_state_schema_tables( $definitions, $expected_keys ) : ai4seo_ensure_post_state_schema_tables( array_intersect_key( $definitions, array( $verify_only => true ) ), $expected_keys, false );
 }
 
 /**
@@ -298,9 +344,10 @@ function ai4seo_ensure_post_state_schema(): array {
  *
  * @param array $definitions Closed table definitions.
  * @param array $expected_keys Required index columns.
+ * @param bool  $create Whether to create tables and verify write privileges.
  * @return array
  */
-function ai4seo_ensure_post_state_schema_tables( array $definitions, array $expected_keys ): array {
+function ai4seo_ensure_post_state_schema_tables( array $definitions, array $expected_keys, bool $create = true ): array {
 	global $wpdb;
 	$option_engine = ai4seo_post_state_query( 'SELECT ENGINE FROM information_schema.TABLES WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME={{name}}', array( 'name' => $wpdb->options ), true );
 	if ( null === $option_engine || 1 !== count( $option_engine ) || ! is_string( $option_engine[0]['ENGINE'] ?? null ) || '' === $option_engine[0]['ENGINE'] ) {
@@ -317,7 +364,7 @@ function ai4seo_ensure_post_state_schema_tables( array $definitions, array $expe
 		);
 	}
 	foreach ( $definitions as $table => $definition ) {
-		if ( null === ai4seo_post_state_query( 'CREATE TABLE IF NOT EXISTS {{' . $table . '}} (' . $definition . ') ENGINE=InnoDB DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_bin' ) ) {
+		if ( $create && null === ai4seo_post_state_query( 'CREATE TABLE IF NOT EXISTS {{' . $table . '}} (' . $definition . ') ENGINE=InnoDB DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_bin' ) ) {
 			return array(
 				'success' => false,
 				'reason'  => 'schema_create_failed',
@@ -336,7 +383,7 @@ function ai4seo_ensure_post_state_schema_tables( array $definitions, array $expe
 		$actual_keys = array();
 		foreach ( $keys as $key ) {
 			$actual_keys[ $key['Key_name'] ][ (int) $key['Seq_in_index'] ] = $key['Column_name'];
-			if ( in_array( $key['Key_name'], array( 'PRIMARY', 'membership', 'identity_key' ), true ) && '0' !== (string) $key['Non_unique'] ) {
+			if ( ( 'PRIMARY' === $key['Key_name'] || false !== strpos( $definition, 'UNIQUE KEY ' . $key['Key_name'] . ' (' ) ) && '0' !== (string) $key['Non_unique'] ) {
 				return array(
 					'success' => false,
 					'reason'  => 'schema_unique_key_invalid',
@@ -354,7 +401,7 @@ function ai4seo_ensure_post_state_schema_tables( array $definitions, array $expe
 			}
 		}
 		$expected_columns = array();
-		preg_match_all( '/(?:^|,\s*)([a-z_]+) (bigint unsigned|bigint|tinyint unsigned|varchar\([0-9]+\)|text) NOT NULL( AUTO_INCREMENT)?/', $definition, $matches, PREG_SET_ORDER );
+		preg_match_all( '/(?:^|,\s*)([a-z_]+) ((?:bigint|mediumint|smallint|tinyint|int)(?: unsigned)?|varchar\([0-9]+\)|text) NOT NULL( AUTO_INCREMENT)?/', $definition, $matches, PREG_SET_ORDER );
 		foreach ( $matches as $match ) {
 			$expected_columns[ $match[1] ] = array( $match[2], empty( $match[3] ) ? '' : 'auto_increment' );
 		}
@@ -365,7 +412,7 @@ function ai4seo_ensure_post_state_schema_tables( array $definitions, array $expe
 			);
 		}
 		foreach ( $columns as $column ) {
-			$type = preg_replace( '/(bigint|tinyint)\([0-9]+\)/', '$1', strtolower( $column['Type'] ) );
+			$type = preg_replace( '/(bigint|mediumint|smallint|tinyint|int)\([0-9]+\)/', '$1', strtolower( $column['Type'] ) );
 			if ( 'NO' !== $column['Null'] || ( $expected_columns[ $column['Field'] ] ?? null ) !== array( $type, $column['Extra'] ) ) {
 				return array(
 					'success' => false,
@@ -373,8 +420,12 @@ function ai4seo_ensure_post_state_schema_tables( array $definitions, array $expe
 				);
 			}
 		}
+		if ( ! $create ) {
+			continue;
+		}
+		$field = array_key_first( $expected_columns );
 		// Verify write privileges before pausing SOOZ, without retaining probe data.
-		if ( null === ai4seo_post_state_query( 'UPDATE {{' . $table . '}} SET ' . ( in_array( $table, array( 'totals', 'title_counts' ), true ) ? 'total=total' : 'post_id=post_id' ) . ' WHERE 1=0' )
+		if ( null === ai4seo_post_state_query( 'UPDATE {{' . $table . '}} SET ' . $field . '=' . $field . ' WHERE 1=0' )
 			|| null === ai4seo_post_state_query( 'INSERT INTO {{' . $table . '}} SELECT * FROM {{' . $table . '}} WHERE 1=0' )
 			|| null === ai4seo_post_state_query( 'DELETE FROM {{' . $table . '}} WHERE 1=0' ) ) {
 			return array(
@@ -484,7 +535,10 @@ function ai4seo_read_post_state_for_ids( array $post_ids, array $options = AI4SE
 	}
 	$result   = array_fill_keys( $options, array() );
 	$post_ids = ai4seo_normalize_option_post_id_collection( $post_ids );
-	if ( ! $post_ids && null === ai4seo_post_state_query( 'SELECT post_id FROM {{memberships}} LIMIT 0', array(), true ) ) {
+	if ( ! empty( $state['compact'] ) ) {
+		return ai4seo_read_compact_memberships( $post_ids, $options, $area, $state );
+	}
+	if ( ! $post_ids && null === ai4seo_post_state_query( 'SELECT post_id FROM {{operative}} m LIMIT 0', array(), true ) ) {
 		return null;
 	}
 	foreach ( $options as $option ) {
@@ -493,7 +547,7 @@ function ai4seo_read_post_state_for_ids( array $post_ids, array $options = AI4SE
 			return null;
 		}
 		foreach ( array_chunk( $post_ids, ai4seo_post_state_batch_size() ) as $ids ) {
-			$rows = ai4seo_post_state_query( 'SELECT post_id,post_type FROM {{memberships}} WHERE area={{area}} AND generation={{generation}} AND bucket={{bucket}} AND post_id IN ({{ids}})', $key + array( 'ids' => $ids ), true );
+			$rows = ai4seo_post_state_query( 'SELECT post_id,post_type FROM ' . ai4seo_membership_relation( $state, $key ) . ' m WHERE area={{area}} AND generation={{generation}} AND bucket={{bucket}} AND post_id IN ({{ids}})', $key + array( 'ids' => $ids ), true );
 			if ( null === $rows ) {
 				return null;
 			}
@@ -535,7 +589,7 @@ function ai4seo_read_post_state_page( string $option, int $after = 0, int $limit
 		$type_sql         .= ' AND membership_id<={{through}}';
 		$values['through'] = $through;
 	}
-	return ai4seo_post_state_query( 'SELECT membership_id,post_id,post_type FROM {{memberships}} FORCE INDEX (' . ( '' === $post_type ? 'queue_page' : 'type_page' ) . ') WHERE area={{area}} AND generation={{generation}} AND bucket={{bucket}} AND membership_id>{{after}}' . $type_sql . ' ORDER BY membership_id LIMIT {{limit}}', $values, true );
+	return ai4seo_post_state_query( 'SELECT membership_id,post_id,post_type FROM ' . ai4seo_membership_relation( $state, $key ) . ' m WHERE area={{area}} AND generation={{generation}} AND bucket={{bucket}} AND membership_id>{{after}}' . $type_sql . ' ORDER BY membership_id LIMIT {{limit}}', $values, true );
 }
 
 /**
@@ -610,12 +664,19 @@ function ai4seo_apply_post_state_delta_under_lock( array $additions, array $remo
 		return false;
 	}
 	$title_ids = array();
+	if ( ! empty( $state['compact'] ) && ! ai4seo_apply_compact_analysis_delta( $additions, $removals, $area, $state, $title_ids ) ) {
+		return false;
+	}
+	$changed = (bool) $title_ids;
 	foreach ( array_unique( array_merge( array_keys( $additions ), array_keys( $removals ) ) ) as $option ) {
 		$key  = ai4seo_post_state_key( $option, $area, $state );
 		$adds = $additions[ $option ] ?? array();
 		$ids  = ai4seo_normalize_option_post_id_collection( array_merge( array_keys( $adds ), $removals[ $option ] ?? array() ) );
 		if ( null === $key || count( $ids ) > ai4seo_post_state_batch_size() ) {
 			return false;
+		}
+		if ( ! empty( $state['compact'] ) && $key['generation'] ) {
+			continue;
 		}
 		foreach ( $adds as $post_id => $type ) {
 			if ( false === ai4seo_normalize_option_post_id( $post_id ) || ! is_string( $type ) || strlen( $type ) > 20 || ( '' !== $type && sanitize_key( $type ) !== $type ) ) {
@@ -625,7 +686,7 @@ function ai4seo_apply_post_state_delta_under_lock( array $additions, array $remo
 		if ( ! $ids ) {
 			continue;
 		}
-		$before = ai4seo_post_state_query( 'SELECT post_id,post_type FROM {{memberships}} WHERE area={{area}} AND generation={{generation}} AND bucket={{bucket}} AND post_id IN ({{ids}}) FOR UPDATE', $key + array( 'ids' => $ids ), true );
+		$before = ai4seo_post_state_query( 'SELECT post_id,post_type FROM ' . ai4seo_membership_relation( $state, $key ) . ' m WHERE area={{area}} AND generation={{generation}} AND bucket={{bucket}} AND post_id IN ({{ids}}) FOR UPDATE', $key + array( 'ids' => $ids ), true );
 		if ( null === $before ) {
 			return false;
 		}
@@ -650,36 +711,20 @@ function ai4seo_apply_post_state_delta_under_lock( array $additions, array $remo
 				$rows[]                = array( $key['area'], $key['generation'], $key['bucket'], $post_id, $new );
 			}
 		}
-		if ( $delete_ids && null === ai4seo_post_state_query( 'DELETE FROM {{memberships}} WHERE area={{area}} AND generation={{generation}} AND bucket={{bucket}} AND post_id IN ({{ids}})', $key + array( 'ids' => $delete_ids ) ) ) {
-			return false;
-		}
-		if ( ! ai4seo_post_state_insert_rows( 'memberships', $rows ) ) {
-			return false;
-		}
-		foreach ( $counter_delta as $type => $amount ) {
-			if ( $amount < 0 ) {
-				// A missing or inconsistent counter is a storage failure, never a negative total.
-				$updated = ai4seo_post_state_query(
-					'UPDATE {{totals}} SET total=total-{{amount}} WHERE area={{area}} AND generation={{generation}} AND bucket={{bucket}} AND post_type={{type}} AND total>={{amount}}',
-					$key + array(
-						'type'   => (string) $type,
-						'amount' => -$amount,
-					)
-				);
-				if ( 1 !== $updated ) {
-					return false;
-				}
-				continue;
-			}
-			if ( 0 !== $amount && null === ai4seo_post_state_query(
-				'INSERT INTO {{totals}} (area,generation,bucket,post_type,total) VALUES ({{area}},{{generation}},{{bucket}},{{type}},{{amount}}) ON DUPLICATE KEY UPDATE total=total+VALUES(total)',
-				$key + array(
-					'type'   => (string) $type,
-					'amount' => $amount,
-				)
-			) ) {
+		if ( ! empty( $state['compact'] ) ) {
+			if ( ! ai4seo_write_compact_operations( $key['bucket'], $delete_ids, $rows ) ) {
 				return false;
 			}
+		} else {
+			if ( $delete_ids && null === ai4seo_post_state_query( 'DELETE FROM {{memberships}} WHERE area={{area}} AND generation={{generation}} AND bucket={{bucket}} AND post_id IN ({{ids}})', $key + array( 'ids' => $delete_ids ) ) ) {
+				return false;
+			}
+			if ( ! ai4seo_post_state_insert_rows( 'memberships', $rows ) || ( isset( $state['compact_copy'] ) && ! $key['generation'] && ! ai4seo_mirror_operative_packet( $key['bucket'], $ids ) ) ) {
+				return false;
+			}
+		}
+		if ( ! ai4seo_apply_membership_counters( $key, $counter_delta ) ) {
+			return false;
 		}
 	}
 	return 1 !== $area || ! $title_ids || ( isset( $state['building_generation'] ) && $state['generation'] === $state['building_generation'] ) || ai4seo_apply_title_order_delta( array_values( $title_ids ) );
@@ -1151,7 +1196,8 @@ function ai4seo_cleanup_post_state_generations(): bool {
 		'retired'    => $state['retired_generation'] ?? $state['generation'],
 		'limit'      => ai4seo_post_state_batch_size(),
 	);
-	return null !== ai4seo_post_state_query( 'DELETE FROM {{memberships}} WHERE generation>0 AND generation<{{latest}} AND generation<>{{generation}} AND generation<>{{retired}} ORDER BY generation,membership_id LIMIT {{limit}}', $values )
+	$table  = empty( $state['compact'] ) ? '{{memberships}}' : '{{analysis}}';
+	return null !== ai4seo_post_state_query( 'DELETE FROM ' . $table . ' WHERE generation>0 AND generation<{{latest}} AND generation<>{{generation}} AND generation<>{{retired}} LIMIT {{limit}}', $values )
 		&& null !== ai4seo_post_state_query( 'DELETE FROM {{totals}} WHERE generation>0 AND generation<{{latest}} AND generation<>{{generation}} AND generation<>{{retired}} LIMIT {{limit}}', $values );
 }
 

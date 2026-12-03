@@ -206,16 +206,22 @@ function ai4seo_get_database_identifier_registry(): array {
 	// Derive known integration tables from the active site prefix before validating each identifier.
 	if ( isset( $wpdb->prefix ) && is_string( $wpdb->prefix ) ) {
 		$prefixed_tables = array(
-			'table.post_memberships'  => 'ai4seo_post_memberships',
-			'table.post_totals'       => 'ai4seo_post_totals',
-			'table.post_work'         => 'ai4seo_post_work',
-			'table.post_title_rows'   => 'ai4seo_post_title_rows',
-			'table.post_title_blocks' => 'ai4seo_post_title_blocks',
-			'table.post_title_counts' => 'ai4seo_post_title_counts',
-			'table.aioseo_posts'      => 'aioseo_posts',
-			'table.nextgen_gallery'   => 'ngg_gallery',
-			'table.nextgen_pictures'  => 'ngg_pictures',
-			'table.squirrly'          => 'qss',
+			'table.post_analysis'        => 'ai4seo_post_analysis',
+			'table.post_type_names'      => 'ai4seo_post_type_names',
+			'table.post_operations'      => 'ai4seo_post_operations',
+			'table.post_title_runs'      => 'ai4seo_post_title_runs',
+			'table.post_title_source'    => 'ai4seo_post_title_source',
+			'table.post_title_positions' => 'ai4seo_post_title_positions',
+			'table.post_memberships'     => 'ai4seo_post_memberships',
+			'table.post_totals'          => 'ai4seo_post_totals',
+			'table.post_work'            => 'ai4seo_post_work',
+			'table.post_title_rows'      => 'ai4seo_post_title_rows',
+			'table.post_title_blocks'    => 'ai4seo_post_title_blocks',
+			'table.post_title_counts'    => 'ai4seo_post_title_counts',
+			'table.aioseo_posts'         => 'aioseo_posts',
+			'table.nextgen_gallery'      => 'ngg_gallery',
+			'table.nextgen_pictures'     => 'ngg_pictures',
+			'table.squirrly'             => 'qss',
 		);
 
 		foreach ( $prefixed_tables as $registry_key => $suffix ) {

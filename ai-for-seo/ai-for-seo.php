@@ -3,7 +3,7 @@
  * Plugin Name: SOOZ - AI for SEO
  * Plugin URI: https://sooz.ai
  * Description: One-Click SEO solution. SOOZ - AI for SEO helps your website to rank higher in Web Search results.
- * Version: 2.6.4
+ * Version: 2.6.5
  * Author: spacecodes
  * Author URI: https://spa.ce.codes
  * Text Domain: ai-for-seo
@@ -53,6 +53,7 @@ require_once AI4SEO_PLUGIN_DIR_PATH . 'includes/core/database.php';
 // WordPress option primitives depend on generic helpers and must load before option-using modules.
 require_once AI4SEO_PLUGIN_DIR_PATH . 'includes/core/wordpress-options.php';
 require_once AI4SEO_PLUGIN_DIR_PATH . 'includes/core/post-state-storage.php';
+require_once AI4SEO_PLUGIN_DIR_PATH . 'includes/core/index-maintenance.php';
 require_once AI4SEO_PLUGIN_DIR_PATH . 'includes/core/post-state-analysis.php';
 require_once AI4SEO_PLUGIN_DIR_PATH . 'includes/core/post-state-queries.php';
 require_once AI4SEO_PLUGIN_DIR_PATH . 'includes/core/post-state-lists.php';

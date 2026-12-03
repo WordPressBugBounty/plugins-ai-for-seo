@@ -84,10 +84,6 @@ if ( ! $ai4seo_is_robhub_account_synced ) {
 // Capture the existing failure before the API request; later failures must remain visible.
 $ai4seo_activity_error_token = ai4seo_get_recent_activity_error_token( $ai4seo_post_id, 'metadata-bulk-generated' );
 
-// get sanitized content parameter.
-$ai4seo_post_content = sanitize_textarea_field( wp_unslash( $_REQUEST['ai4seo_content'] ?? '' ) );
-
-
 // === CHECK PARAMETER: GENERATION FIELDS ==================================================== \\
 
 // Preserve the old parameter shape while making the direct request read WPCS-compliant.
@@ -159,11 +155,12 @@ if ( ! $ai4seo_generation_fields ) {
 // === PREPARE POST CONTENT ================================================================== \\
 // ¯¯¯¯¯¯¯¯¯¯¯¯¯¯¯¯¯¯¯¯¯¯¯¯¯¯¯¯¯¯¯¯¯¯¯¯¯¯¯¯¯¯¯¯¯¯¯¯¯¯¯¯¯¯¯¯¯¯¯¯¯¯¯¯¯¯¯¯¯¯¯¯¯¯¯¯¯¯¯¯¯¯¯¯¯¯¯¯¯¯¯ \\
 
-// Reuse the same preparation contract as cron so manual and automated requests classify identical content equally.
-$ai4seo_prepared_content = ai4seo_get_metadata_generation_entry_context(
-	$ai4seo_post_id,
-	$ai4seo_post_content
-);
+$ai4seo_raw_post_content = isset( $_REQUEST['ai4seo_content'] ) && is_string( $_REQUEST['ai4seo_content'] )
+	? wp_unslash( $_REQUEST['ai4seo_content'] ) // phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized -- The bounded HTML tokenizer extracts visible text inside the preparation helper.
+	: '';
+
+// Use the same tokenizer as cron so manual and automated requests classify identical content equally.
+$ai4seo_prepared_content = ai4seo_get_metadata_generation_entry_context( $ai4seo_post_id, $ai4seo_raw_post_content );
 
 if ( is_wp_error( $ai4seo_prepared_content ) || ! $ai4seo_prepared_content['content_extraction_succeeded'] ) {
 	ai4seo_send_ajax_error( esc_html__( 'The page content could not be read for generation.', 'ai-for-seo' ), 917202601 );

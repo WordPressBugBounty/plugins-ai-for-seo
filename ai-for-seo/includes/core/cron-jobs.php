@@ -777,13 +777,14 @@ function ai4seo_schedule_background_job_checked( string $job, int $delay = 1, st
  *
  * @param int  $next_run Next WordPress event timestamp, or zero when absent.
  * @param bool $external_cron Whether traffic-triggered WordPress cron is disabled.
+ * @param bool $auto_refresh Whether the status display updates automatically.
  * @return array Presentation only; no events or execution state are changed.
  */
-function ai4seo_get_background_schedule_presentation( int $next_run, bool $external_cron ): array {
+function ai4seo_get_background_schedule_presentation( int $next_run, bool $external_cron, bool $auto_refresh = true ): array {
 	$result = array(
 		'needs_attention' => false,
 		'label'           => __( 'Waiting for the next run', 'ai-for-seo' ),
-		'message'         => __( 'The next run is scheduled. This page will refresh automatically.', 'ai-for-seo' ),
+		'message'         => $auto_refresh ? __( 'The next run is scheduled. This page will refresh automatically.', 'ai-for-seo' ) : __( 'The next run is scheduled.', 'ai-for-seo' ),
 	);
 	if ( ! $next_run ) {
 		$result['needs_attention'] = true;
@@ -821,7 +822,9 @@ function ai4seo_get_background_schedule_presentation( int $next_run, bool $exter
 	if ( $external && ! $interval ) {
 		$result['message'] .= ' ' . __( 'If this exceeds your server\'s usual interval, check its scheduled-task configuration.', 'ai-for-seo' );
 	}
-	$result['message'] .= ' ' . __( 'This page will refresh automatically.', 'ai-for-seo' );
+	if ( $auto_refresh ) {
+		$result['message'] .= ' ' . __( 'This page will refresh automatically.', 'ai-for-seo' );
+	}
 	return $result;
 }
 
@@ -829,15 +832,16 @@ function ai4seo_get_background_schedule_presentation( int $next_run, bool $exter
  * Describe the same background state in Dashboard and Help.
  *
  * @param string $job Cron hook.
+ * @param bool   $auto_refresh Whether the status display updates automatically.
  * @return array State plus a translated label and explanation.
  */
-function ai4seo_get_background_job_readiness( string $job ): array {
+function ai4seo_get_background_job_readiness( string $job, bool $auto_refresh = true ): array {
 	$state                    = ai4seo_inspect_background_job_state( $job );
 	$state['next_run']        = wp_next_scheduled( $job );
 	$state['active']          = in_array( $state['status'], array( 'initiating', 'processing' ), true ) && 'recent' === $state['time_quality'];
 	$state['needs_attention'] = false;
 	$state['label']           = __( 'Waiting for the next run', 'ai-for-seo' );
-	$state['message']         = __( 'The next run is scheduled. This page will refresh automatically.', 'ai-for-seo' );
+	$state['message']         = $auto_refresh ? __( 'The next run is scheduled. This page will refresh automatically.', 'ai-for-seo' ) : __( 'The next run is scheduled.', 'ai-for-seo' );
 	if ( ! AI4SEO_CRON_JOBS_ENABLED || ( AI4SEO_ANALYSE_PLUGIN_PERFORMANCE_CRON_JOB_NAME === $job && ai4seo_get_setting( AI4SEO_SETTING_DISABLE_HEAVY_DB_OPERATIONS ) ) ) {
 		$state['active']  = false;
 		$state['label']   = __( 'Background execution is disabled', 'ai-for-seo' );
@@ -848,13 +852,13 @@ function ai4seo_get_background_job_readiness( string $job ): array {
 		$state['message']         = __( 'The saved run status is unavailable or outdated. Existing jobs are retained; a new run will check their ownership before continuing.', 'ai-for-seo' );
 	} elseif ( $state['active'] ) {
 		$state['label']   = __( 'Processing...', 'ai-for-seo' );
-		$state['message'] = __( 'A recent execution has reported progress. This page will refresh automatically.', 'ai-for-seo' );
+		$state['message'] = $auto_refresh ? __( 'A recent execution has reported progress. This page will refresh automatically.', 'ai-for-seo' ) : __( 'A recent execution has reported progress.', 'ai-for-seo' );
 	} elseif ( in_array( $state['status'], array( 'finished-with-error', 'data-blocked', 'low-credits-balance' ), true ) ) {
 		$state['needs_attention'] = true;
 		$state['label']           = __( 'Last run needs attention', 'ai-for-seo' );
 		$state['message']         = __( 'The last run reported an error or a processing restriction. Review the account, queue diagnostics and Latest Activity before retrying.', 'ai-for-seo' );
 	} elseif ( ! $state['next_run'] || $state['next_run'] <= time() ) {
-		$state = array_merge( $state, ai4seo_get_background_schedule_presentation( (int) $state['next_run'], ai4seo_is_wordpress_cron_disabled() ) );
+		$state = array_merge( $state, ai4seo_get_background_schedule_presentation( (int) $state['next_run'], ai4seo_is_wordpress_cron_disabled(), $auto_refresh ) );
 	} elseif ( 'finished' === $state['status'] ) {
 		$state['label'] = __( 'Last run completed', 'ai-for-seo' );
 	} elseif ( 'bulk-generation-disabled' === $state['status'] ) {
@@ -3308,8 +3312,16 @@ function ai4seo_stop_automated_generation_after_terminal_billing_error( string $
  * @return bool true on success, false on failure
  */
 function ai4seo_automated_generation_cron_job( $debug = false ): bool {
-	if ( ! ai4seo_singleton( __FUNCTION__ ) ) {
+	if ( ! ai4seo_singleton( __FUNCTION__ . ai4seo_get_site_options_request_cache_scope() ) ) {
 		return true;
+	}
+	// Network updates do not run admin_init on each blog. Check its existing checkpoint before taking the worker lock.
+	$progress = ai4seo_read_plugin_update_progress();
+	$history  = $progress['steps']['history'] ?? null;
+	if ( $history && ( AI4SEO_PLUGIN_VERSION_NUMBER !== $progress['target'] || 'completed' !== $history['status']
+		|| '0.0.0' === ai4seo_read_environmental_variable( AI4SEO_ENVIRONMENTAL_VARIABLE_LAST_KNOWN_PLUGIN_VERSION )
+		|| 'completed' !== ( $progress['steps']['initialization']['status'] ?? '' ) ) ) {
+		ai4seo_check_and_handle_plugin_update();
 	}
 	$lock = ai4seo_get_background_job_lock_name( AI4SEO_BULK_GENERATION_CRON_JOB_NAME );
 	if ( ! ai4seo_acquire_background_job_lock( $lock ) ) {

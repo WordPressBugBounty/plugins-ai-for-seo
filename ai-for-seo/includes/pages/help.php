@@ -28,6 +28,9 @@ $ai4seo_debug_operation_completion_page            = array();
  */
 function ai4seo_get_debug_operations(): array {
 	return array(
+		'resume_indexes'                       => array(
+			'label' => __( 'Continue index maintenance', 'ai-for-seo' ),
+		),
 		'generate_cronjob'                     => array(
 			'label' => __( 'Run SEO Autopilot cron job now', 'ai-for-seo' ),
 		),
@@ -275,6 +278,14 @@ function ai4seo_execute_debug_operation( string $operation, array $request ): ar
 
 	// Dispatch only operations from the registry above; form fields are validated in their individual cases.
 	switch ( $operation ) {
+		case 'resume_indexes':
+			ai4seo_title_order_cron_job( true );
+			$status = ai4seo_get_index_maintenance_status();
+			return array(
+				'success' => $status['readable'],
+				'message' => $status['summary'],
+			);
+
 		case 'generate_cronjob':
 			// Emit the current cron state before triggering the manual SEO Autopilot run.
 			$ai4seo_cron_job_status             = ai4seo_get_cron_job_status( AI4SEO_BULK_GENERATION_CRON_JOB_NAME );
@@ -308,7 +319,7 @@ function ai4seo_execute_debug_operation( string $operation, array $request ): ar
 
 		case 'force_tidyup':
 			// Reuse the existing tidy-up routine so this operation stays aligned with normal maintenance.
-			ai4seo_tidy_up();
+			ai4seo_check_and_handle_plugin_update( true );
 			break;
 
 		case 'debug_condensed_post_content':
@@ -485,16 +496,18 @@ function ai4seo_handle_debug_operation_request(): void {
 		exit;
 	}
 
-	// Preserve the message and analysis outcome for the Help page after the in-place return.
-	set_transient(
-		ai4seo_get_debug_operation_result_transient_name(),
-		array(
-			'success' => ! empty( $result['success'] ),
-			'message' => sanitize_text_field( $result['message'] ?? '' ),
-			'status'  => in_array( $result['status'] ?? '', array( 'completed', 'incomplete', 'deferred', 'failed' ), true ) ? $result['status'] : '',
-		),
-		MINUTE_IN_SECONDS
-	);
+	// Index maintenance already has a live status row on the return page.
+	if ( 'resume_indexes' !== $operation ) {
+		set_transient(
+			ai4seo_get_debug_operation_result_transient_name(),
+			array(
+				'success' => ! empty( $result['success'] ),
+				'message' => sanitize_text_field( $result['message'] ?? '' ),
+				'status'  => in_array( $result['status'] ?? '', array( 'completed', 'incomplete', 'deferred', 'failed' ), true ) ? $result['status'] : '',
+			),
+			MINUTE_IN_SECONDS
+		);
+	}
 
 	// Normal operations finish on a local completion view while the full Troubleshooting page remains hidden for the Go back action.
 	ai4seo_prepare_debug_operation_completion_page( $result, '', $ai4seo_debug_operation_output );
@@ -509,6 +522,41 @@ if ( $ai4seo_can_administer_plugin ) {
 $ai4seo_debug_operation_completion_page = isset( $GLOBALS['ai4seo_debug_operation_completion_page'] ) && is_array( $GLOBALS['ai4seo_debug_operation_completion_page'] )
 	? $GLOBALS['ai4seo_debug_operation_completion_page']
 	: array();
+
+
+/**
+ * Render a background activity label with its explanatory tooltip.
+ *
+ * @param string $label Activity name.
+ * @param string $description Explanation shown on demand.
+ */
+function ai4seo_render_help_activity_label( string $label, string $description ): void {
+	echo "<div class='ai4seo-form-item-label'><span class='ai4seo-label-with-tooltip'>";
+	echo '<span>' . esc_html( $label ) . '</span>';
+	/* translators: %s: Name of a background activity. */
+	$tooltip_label = sprintf( __( 'About %s', 'ai-for-seo' ), $label );
+	ai4seo_echo_wp_kses( ai4seo_get_icon_with_tooltip_tag( esc_html( $description ), '', 'circle-question', $tooltip_label ) );
+	echo '</span></div>';
+}
+
+/**
+ * Render an activity status with matching text color and a decorative icon.
+ *
+ * @param string $label Translated status.
+ * @param string $tone Visual status category.
+ */
+function ai4seo_render_help_activity_status( string $label, string $tone ): void {
+	$icons = array(
+		'success' => 'circle-check',
+		'warning' => 'triangle-exclamation',
+		'error'   => 'circle-xmark',
+		'paused'  => 'circle',
+		'working' => 'hourglass-start',
+	);
+	echo "<strong class='ai4seo-help-activity-status ai4seo-help-activity-status-" . esc_attr( $tone ) . "'>";
+	ai4seo_echo_wp_kses( ai4seo_get_svg_tag( $icons[ $tone ], '', 'ai4seo-16x16-icon', true ) );
+	echo '<span>' . esc_html( $label ) . '</span></strong>';
+}
 
 
 // ___________________________________________________________________________________________ \\
@@ -1601,6 +1649,10 @@ foreach ( $ai4seo_credits_packs as $ai4seo_this_payg_stripe_price_id => $ai4seo_
 		// Headline.
 		echo '<h3>' . esc_html__( 'Settings, Transfer & Maintenance', 'ai-for-seo' ) . '</h3>';
 
+		$ai4seo_title_sorting_faq_question = esc_html__( 'Why does Article 10 appear before Article 2?', 'ai-for-seo' );
+		$ai4seo_title_sorting_faq_answer   = esc_html__( 'Standard title sorting compares titles as text, so Article 10 can appear before Article 2. To sort numbered titles in number order in the supported SOOZ Posts, Pages, and Products lists, enable "Natural title sorting with an index" under Settings > Show Advanced Settings > Troubleshooting & Experimental. The lists use standard title sorting while SOOZ prepares the index.', 'ai-for-seo' );
+		ai4seo_echo_wp_kses( ai4seo_get_accordion_element( $ai4seo_title_sorting_faq_question, $ai4seo_title_sorting_faq_answer, 4 ) );
+
 		$ai4seo_this_accordion_content = __( 'Use Export/Import Settings on the Settings page. Export downloads your current setup as a JSON file for backup or transfer. When importing, choose only the categories you want to import, such as Settings, Account Settings without credentials, SEO Autopilot Settings, or Get More Credits Settings, then click "Show Preview" before applying changes. Before importing on another website, check that the target site has the same relevant post types, languages, SEO plugins, and media settings so you do not accidentally apply settings meant for a different setup.', 'ai-for-seo' );
 		/* translators: %s: plugin name */
 		ai4seo_echo_wp_kses( ai4seo_get_accordion_element( sprintf( esc_html__( 'How do I export, import, or reuse %s settings on another website?', 'ai-for-seo' ), esc_html( AI4SEO_PLUGIN_NAME ) ), $ai4seo_this_accordion_content, 4 ) );
@@ -1759,121 +1811,11 @@ foreach ( $ai4seo_credits_packs as $ai4seo_this_payg_stripe_price_id => $ai4seo_
 			echo "<h2 class='ai4seo-help-section-title' id='ai4seo-troubleshooting-section'>";
 			echo esc_html__( 'Troubleshooting', 'ai-for-seo' );
 			echo '</h2>';
-			// phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- Shared status renderer escapes all values.
-			echo ai4seo_get_plugin_update_notice_html();
-			// phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- The storage diagnostic renderer escapes its translated text.
-			echo ai4seo_get_post_state_storage_diagnostic_html();
-			// phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- The shared renderer escapes all translated notice text.
-			echo ai4seo_get_metadata_sync_policy_notice_html( ai4seo_read_metadata_sync_policy_snapshot() );
-			foreach ( array(
-				AI4SEO_BULK_GENERATION_CRON_JOB_NAME => __( 'SEO Autopilot', 'ai-for-seo' ),
-				AI4SEO_ANALYSE_PLUGIN_PERFORMANCE_CRON_JOB_NAME => __( 'Background analysis', 'ai-for-seo' ),
-			) as $ai4seo_job_name => $ai4seo_job_label ) {
-				$ai4seo_job_state = ai4seo_get_background_job_readiness( $ai4seo_job_name );
-				echo '<h3>' . esc_html( $ai4seo_job_label ) . '</h3>';
-				ai4seo_echo_wp_kses( ai4seo_get_background_job_status_html( $ai4seo_job_state ) );
-			}
-			foreach ( array_unique( ai4seo_get_bulk_generation_queue_warnings() ) as $ai4seo_queue_warning ) {
-				echo '<p>' . esc_html( $ai4seo_queue_warning ) . '</p>';
-			}
-
-			// WARNING.
-			echo esc_html__( 'ATTENTION: The following tools are for advanced users only or if you are advised to use them by our support team.', 'ai-for-seo' );
-			echo "<div class='ai4seo-gap'></div>";
-
-			// Show the result of nonce-protected operations after redirect without replaying the submitted POST.
-			if ( ! empty( $ai4seo_debug_operation_result['message'] ) ) {
-				echo '<p><strong>' . esc_html( $ai4seo_debug_operation_result['message'] ) . '</strong></p>';
-			}
-
-			// === RESET PLUGIN DATA ===================================================================== \\
-
-			echo "<div class='ai4seo-form ai4seo-unsaved-changes-warnings'>";
-			echo "<div class='card ai4seo-form-section ai4seo-troubleshooting-settings-card'>";
-
-			// Headline.
-			echo '<h3 class="ai4seo-help-subheading">';
-			echo '<i class="dashicons dashicons-image-rotate"></i>';
-			echo esc_html__( 'Reset plugin data', 'ai-for-seo' );
-			echo '</h3>';
-
-			echo "<div class='ai4seo-form-item'>";
-			echo "<label for='ai4seo-troubleshooting-reset-cache'>";
-			echo esc_html__( 'Choose the data you want to reset:', 'ai-for-seo' );
-			echo '</label>';
-
-			echo "<div class='ai4seo-form-item-input-wrapper'>";
-
-			// checkboxes for reset cache, resent environmental variables (you have to re-enter license data), reset plugin settings, reset generated data.
-
-			// select all button.
-			ai4seo_echo_wp_kses( ai4seo_get_select_all_checkbox( 'ai4seo-troubleshooting-reset-checkbox' ) );
-			echo "<div class='ai4seo-medium-gap'></div>";
-
-			// Reset cache.
-			echo "<div class='ai4seo-form-multiple-inputs'>";
-			echo "<input type='checkbox' id='ai4seo-troubleshooting-reset-cache' name='ai4seo-troubleshooting-reset-checkbox[]' />";
-			echo "<label for='ai4seo-troubleshooting-reset-cache'>" . esc_html__( 'Reset cache', 'ai-for-seo' ) . '</label>';
-			echo '</div>';
-
-			// Reset notifications.
-			echo "<div class='ai4seo-form-multiple-inputs'>";
-			echo "<input type='checkbox' id='ai4seo-troubleshooting-reset-notifications' name='ai4seo-troubleshooting-reset-checkbox[]' />";
-			echo "<label for='ai4seo-troubleshooting-reset-notifications'>" . esc_html__( 'Reset notifications', 'ai-for-seo' ) . '</label>';
-			$ai4seo_notifications_tooltip = __( 'Dismissed notifications will be reset and eventually reappear in the notifications section of the plugin.', 'ai-for-seo' );
-			ai4seo_echo_wp_kses( ai4seo_get_icon_with_tooltip_tag( $ai4seo_notifications_tooltip ) );
-			echo '</div>';
-
-			// Reset environmental variables.
-			echo "<div class='ai4seo-form-multiple-inputs'>";
-			echo "<input type='checkbox' id='ai4seo-troubleshooting-reset-env' name='ai4seo-troubleshooting-reset-checkbox[]' />";
-			echo "<label for='ai4seo-troubleshooting-reset-env'>" . esc_html__( 'Reset environmental variables', 'ai-for-seo' ) . '</label>';
-			$ai4seo_environmental_variables_tooltip = __( '<strong>This will reset all environmental variables.</strong><br>Use this option if you are advised to do so by our support team.<br><br><strong>Note:</strong> You will need to re-enter your license data after using this option.', 'ai-for-seo' );
-			ai4seo_echo_wp_kses( ai4seo_get_icon_with_tooltip_tag( $ai4seo_environmental_variables_tooltip ) );
-			echo '</div>';
-
-			// Reset plugin settings.
-			echo "<div class='ai4seo-form-multiple-inputs'>";
-			echo "<input type='checkbox' id='ai4seo-troubleshooting-reset-settings' name='ai4seo-troubleshooting-reset-checkbox[]' />";
-			echo "<label for='ai4seo-troubleshooting-reset-settings'>" . esc_html__( 'Reset plugin settings', 'ai-for-seo' ) . '</label>';
-			$ai4seo_settings_tooltip = __( '<strong>This will reset all settings across the following pages:</strong><br>Settings Page, Account Page (license data will be kept), Pay-As-You-Go Settings, and Autopilot Settings.<br><br>To reset only the Settings Page, please use the "Restore Default" button on that page.', 'ai-for-seo' );
-			ai4seo_echo_wp_kses( ai4seo_get_icon_with_tooltip_tag( $ai4seo_settings_tooltip ) );
-			echo '</div>';
-
-			// Reset generated data.
-			if ( $ai4seo_generated_data_reset_post_type_counts ) {
-				echo "<div class='ai4seo-form-multiple-inputs'>";
-				echo '<span>' . esc_html__( 'Remove AI-generated data for:', 'ai-for-seo' ) . '</span>';
-				ai4seo_echo_wp_kses( ai4seo_get_icon_with_tooltip_tag( $ai4seo_reset_generated_data_tooltip ) );
-				echo '</div>';
-
-				ai4seo_echo_wp_kses(
-					ai4seo_get_generated_data_reset_post_type_checkboxes_html(
-						'ai4seo-troubleshooting-reset-checkbox',
-						'ai4seo-troubleshooting-reset-generated-data-post-type-checkbox',
-						'ai4seo-troubleshooting-reset-generated-data',
-						$ai4seo_generated_data_reset_post_type_counts
-					)
-				);
-			}
-
-			echo "<div class='ai4seo-medium-gap'></div>";
-
-			// needed for extra information in the upcoming notification modal.
-			echo "<div id='ai4seo-reset-generated-data-tooltip-text' class='ai4seo-display-none'>";
-			ai4seo_echo_wp_kses( $ai4seo_reset_generated_data_tooltip );
-			echo '</div>';
-			echo '</div>';
-			echo '</div>';
-			echo '</div>';
-
-			// Reset button.
-			ai4seo_echo_wp_kses( ai4seo_get_submit_button_tag( esc_html__( 'Reset selected data', 'ai-for-seo' ), 'ai4seo-start-inactive ai4seo-lockable ai4seo-troubleshooting-reset-button', 'ai4seo_confirm_reset_plugin_data();' ) );
-			echo '</div>';
-
+			echo "<div class='ai4seo-troubleshooting-sections'>";
 
 			// === TROUBLESHOOTING FAQ ================================================================== \\
 
+			echo "<section class='ai4seo-troubleshooting-faq'>";
 			echo '<h3 class="ai4seo-help-subheading">';
 			echo esc_html__( 'Troubleshooting FAQ', 'ai-for-seo' );
 			echo '</h3>';
@@ -1917,7 +1859,7 @@ foreach ( $ai4seo_credits_packs as $ai4seo_this_payg_stripe_price_id => $ai4seo_
 			$ai4seo_this_accordion_content .= '<br /><br />' . __( 'Switch the setting off after debugging to resume normal data analysis.', 'ai-for-seo' );
 			ai4seo_echo_wp_kses( ai4seo_get_accordion_element( esc_html__( 'The analysis of pages or media files is slowing down my site. How can I pause it?', 'ai-for-seo' ), $ai4seo_this_accordion_content, 4 ) );
 
-			$ai4seo_this_accordion_content = __( 'Use Help > Troubleshooting > Preferred Debug Output to send ai4seo_debug_message() diagnostics to the PHP/WP debug log, an uploads log file, the Debug Message Log below, an admin notice, or inline printouts. Turn output back to None when finished. You can also open the Debug Message Log at the bottom of this section to review stored entries (max. 1000), and enable WP_DEBUG_LOG if you prefer writing to wp-content/debug.log.', 'ai-for-seo' );
+			$ai4seo_this_accordion_content = __( 'Use Help > Troubleshooting > Preferred Debug Output to send ai4seo_debug_message() diagnostics to the PHP/WP debug log, an uploads log file, the Debug Message Log, an admin notice, or inline printouts. Turn output back to None when finished. You can also open the Debug Message Log under Help > Troubleshooting to review stored entries (max. 1000), and enable WP_DEBUG_LOG if you prefer writing to wp-content/debug.log.', 'ai-for-seo' );
 			/* translators: %s: plugin name */
 			ai4seo_echo_wp_kses( ai4seo_get_accordion_element( sprintf( esc_html__( 'How do I debug unexpected plugin behavior or find the %s debug log?', 'ai-for-seo' ), esc_html( AI4SEO_PLUGIN_NAME ) ), $ai4seo_this_accordion_content, 4 ) );
 
@@ -1980,11 +1922,125 @@ foreach ( $ai4seo_credits_packs as $ai4seo_this_payg_stripe_price_id => $ai4seo_
 				esc_html( AI4SEO_PLUGIN_NAME )
 			);
 			ai4seo_echo_wp_kses( ai4seo_get_accordion_element( esc_html__( 'Why are changes in Yoast, Rank Math, or another SEO plugin not showing on the frontend?', 'ai-for-seo' ), $ai4seo_this_accordion_content, 4 ) );
+			ai4seo_echo_wp_kses( ai4seo_get_accordion_element( $ai4seo_title_sorting_faq_question, $ai4seo_title_sorting_faq_answer, 4 ) );
 
 			echo '</div>';
+			echo '</section>';
 
-			echo "<div class='ai4seo-troubleshooting-section-gap'></div>";
+			echo "<section class='card ai4seo-form-section ai4seo-background-activity'>";
+			echo "<h3 class='ai4seo-help-subheading'><i class='dashicons dashicons-dashboard'></i>" . esc_html__( 'Background activity', 'ai-for-seo' ) . '</h3>';
 
+			$ai4seo_autopilot_status = ai4seo_get_background_job_readiness( AI4SEO_BULK_GENERATION_CRON_JOB_NAME, false );
+			$ai4seo_autopilot_tone   = 'working';
+			if ( 'bulk-generation-disabled' === $ai4seo_autopilot_status['status'] && AI4SEO_CRON_JOBS_ENABLED && ! $ai4seo_autopilot_status['needs_attention'] ) {
+				$ai4seo_autopilot_status['label']   = __( 'Last run skipped', 'ai-for-seo' );
+				$ai4seo_autopilot_status['message'] = __( 'No content types were enabled. To use Autopilot, select the content types in its setup on the Dashboard.', 'ai-for-seo' );
+				$ai4seo_autopilot_tone              = 'warning';
+			} elseif ( ! AI4SEO_CRON_JOBS_ENABLED ) {
+				$ai4seo_autopilot_tone = 'paused';
+			} elseif ( $ai4seo_autopilot_status['needs_attention'] ) {
+				$ai4seo_autopilot_tone = $ai4seo_autopilot_status['readable'] && 'finished-with-error' === $ai4seo_autopilot_status['status'] ? 'error' : 'warning';
+			} elseif ( 'finished' === $ai4seo_autopilot_status['status'] && $ai4seo_autopilot_status['next_run'] > time() ) {
+				$ai4seo_autopilot_tone = 'success';
+			}
+			echo "<div class='ai4seo-form-item'>";
+			ai4seo_render_help_activity_label( __( 'SEO Autopilot', 'ai-for-seo' ), __( 'Automatically generates SEO metadata and image attributes for the content types you select.', 'ai-for-seo' ) );
+			echo "<div class='ai4seo-form-item-input-wrapper'>";
+			ai4seo_render_help_activity_status( $ai4seo_autopilot_status['label'], $ai4seo_autopilot_tone );
+			echo '<p>' . esc_html( $ai4seo_autopilot_status['message'] ) . '</p>';
+			echo '</div></div>';
+			echo "<hr class='ai4seo-form-item-divider'>";
+
+			// A finished scheduled job can mean that it queued the analysis, even while the statistics are still being calculated.
+			$ai4seo_analysis_status = ai4seo_get_posts_table_analysis_status();
+			switch ( $ai4seo_analysis_status['status'] ) {
+				case 'completed':
+					$ai4seo_statistics_tone    = 'success';
+					$ai4seo_statistics_label   = __( 'Statistics ready', 'ai-for-seo' );
+					$ai4seo_statistics_message = AI4SEO_CRON_JOBS_ENABLED && wp_next_scheduled( AI4SEO_ANALYSE_PLUGIN_PERFORMANCE_CRON_JOB_NAME ) > time()
+						? __( 'The next check is scheduled. No action needed.', 'ai-for-seo' )
+						: '';
+					break;
+				case 'incomplete':
+					$ai4seo_statistics_tone    = 'working';
+					$ai4seo_statistics_label   = __( 'Statistics are being prepared', 'ai-for-seo' );
+					$ai4seo_statistics_message = __( 'SOOZ updates the Dashboard as the results become available.', 'ai-for-seo' );
+					if ( $ai4seo_analysis_status['waiting'] ) {
+						$ai4seo_statistics_label   = __( 'Waiting for the next check', 'ai-for-seo' );
+						$ai4seo_statistics_message = __( 'The last available results are shown on the Dashboard.', 'ai-for-seo' );
+					}
+					break;
+				case 'deferred':
+					$ai4seo_statistics_tone    = 'paused';
+					$ai4seo_statistics_label   = __( 'Analysis is paused', 'ai-for-seo' );
+					$ai4seo_statistics_message = $ai4seo_analysis_status['message'];
+					break;
+				default:
+					$ai4seo_statistics_tone    = 'error';
+					$ai4seo_statistics_label   = __( 'Statistics need attention', 'ai-for-seo' );
+					$ai4seo_statistics_message = __( 'Check the SEO completion section on the Dashboard for details.', 'ai-for-seo' );
+					break;
+			}
+			if ( $ai4seo_analysis_status['warning'] && in_array( $ai4seo_analysis_status['status'], array( 'completed', 'incomplete' ), true ) ) {
+				if ( 'completed' === $ai4seo_analysis_status['status'] ) {
+					$ai4seo_statistics_label = __( 'Statistics ready with warnings', 'ai-for-seo' );
+				}
+				$ai4seo_statistics_tone    = 'warning';
+				$ai4seo_statistics_message = __( 'Some items may be missing from the statistics. Check the SEO completion section on the Dashboard for details.', 'ai-for-seo' );
+			}
+			echo "<div class='ai4seo-form-item'>";
+			ai4seo_render_help_activity_label( __( 'SEO completion statistics', 'ai-for-seo' ), __( 'Checks which SEO fields are filled in or missing and updates the SEO completion charts on your Dashboard.', 'ai-for-seo' ) );
+			echo "<div class='ai4seo-form-item-input-wrapper'>";
+			ai4seo_render_help_activity_status( $ai4seo_statistics_label, $ai4seo_statistics_tone );
+			if ( '' !== $ai4seo_statistics_message ) {
+				echo '<p>' . esc_html( $ai4seo_statistics_message ) . '</p>';
+			}
+			echo '</div></div>';
+			echo "<hr class='ai4seo-form-item-divider'>";
+
+			$ai4seo_index_status = ai4seo_get_index_maintenance_status();
+			echo "<div class='ai4seo-form-item'>";
+			ai4seo_render_help_activity_label( __( 'Plugin data maintenance', 'ai-for-seo' ), __( 'Updates how SOOZ stores its data, including queued jobs and saved preferences.', 'ai-for-seo' ) );
+			echo "<div class='ai4seo-form-item-input-wrapper'>";
+			if ( $ai4seo_index_status['readable'] && ! $ai4seo_index_status['pending'] ) {
+				ai4seo_render_help_activity_status( __( 'Up to date', 'ai-for-seo' ), 'success' );
+			} else {
+				$ai4seo_maintenance_tone = $ai4seo_index_status['waiting'] ? 'warning' : 'working';
+				ai4seo_render_help_activity_status( $ai4seo_index_status['summary'], $ai4seo_index_status['readable'] ? $ai4seo_maintenance_tone : 'error' );
+				$ai4seo_maintenance_details = '<p>' . esc_html( $ai4seo_index_status['details'] ) . '</p>';
+				if ( $ai4seo_index_status['waiting'] || ! $ai4seo_index_status['readable'] ) {
+					$ai4seo_maintenance_details .= '<p>' . esc_html__( 'If this status persists, share these details with support.', 'ai-for-seo' ) . '</p>';
+				}
+				ai4seo_echo_wp_kses(
+					ai4seo_get_collapsible_tag(
+						__( 'Show details', 'ai-for-seo' ),
+						$ai4seo_maintenance_details,
+						'ai4seo-help-maintenance-details',
+						'',
+						false,
+						__( 'Hide details', 'ai-for-seo' )
+					)
+				);
+				if ( $ai4seo_index_status['readable'] && ! $ai4seo_index_status['natural_sorting_available'] ) {
+					echo '<p>' . esc_html__( 'Affected content lists currently use standard title sorting.', 'ai-for-seo' ) . '</p>';
+				}
+			}
+			echo '</div></div></section>';
+
+			// phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- Shared status renderer escapes all values.
+			echo ai4seo_get_plugin_update_notice_html();
+			// phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- The storage diagnostic renderer escapes its translated text.
+			echo ai4seo_get_post_state_storage_diagnostic_html();
+			// phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- The shared renderer escapes all translated notice text.
+			echo ai4seo_get_metadata_sync_policy_notice_html( ai4seo_read_metadata_sync_policy_snapshot() );
+			foreach ( array_unique( ai4seo_get_bulk_generation_queue_warnings() ) as $ai4seo_queue_warning ) {
+				echo '<p>' . esc_html( $ai4seo_queue_warning ) . '</p>';
+			}
+
+			// Show the result of nonce-protected operations after redirect without replaying the submitted POST.
+			if ( ! empty( $ai4seo_debug_operation_result['message'] ) ) {
+				echo '<p><strong>' . esc_html( $ai4seo_debug_operation_result['message'] ) . '</strong></p>';
+			}
 
 			// === DEBUG SETTINGS ================================================================================= \\
 
@@ -1995,8 +2051,9 @@ foreach ( $ai4seo_credits_packs as $ai4seo_this_payg_stripe_price_id => $ai4seo_
 				echo '<i class="dashicons dashicons-sos"></i>';
 				echo esc_html__( 'Debug Settings', 'ai-for-seo' );
 			echo '</h3>';
+			echo '<p class="ai4seo-form-item ai4seo-debug-settings-warning">' . esc_html__( 'ATTENTION: The following tools are for advanced users only or if you are advised to use them by our support team.', 'ai-for-seo' ) . '</p>';
 
-			echo "<div class='ai4seo-form-item'>";
+			echo "<div class='ai4seo-form-item ai4seo-form-item-no-top-padding'>";
 				echo "<label for='" . esc_attr( $ai4seo_disable_heavy_db_operations_input_name ) . "'>";
 					echo esc_html__( 'Deactivate heavy database operations:', 'ai-for-seo' );
 				echo '</label>';
@@ -2047,9 +2104,6 @@ foreach ( $ai4seo_credits_packs as $ai4seo_this_payg_stripe_price_id => $ai4seo_
 
 					ai4seo_echo_wp_kses( ai4seo_get_submit_button_tag( esc_html__( 'Save Debug Settings', 'ai-for-seo' ), 'ai4seo-start-inactive ai4seo-lockable', 'ai4seo_save_anything(jQuery(this), ai4seo_validate_troubleshooting_settings);' ) );
 					echo '</div>';
-
-					echo "<div class='ai4seo-troubleshooting-section-gap ai4seo-troubleshooting-section-gap-after-debug-settings'></div>";
-
 
 					// === DEBUG OPERATIONS ================================================================================= \\
 
@@ -2131,13 +2185,11 @@ foreach ( $ai4seo_credits_packs as $ai4seo_this_payg_stripe_price_id => $ai4seo_
 					echo '</button>';
 					echo '</form>';
 
-					echo "<div class='ai4seo-troubleshooting-section-gap ai4seo-troubleshooting-section-gap-after-action'></div>";
-
-
 					// === DEBUG MESSAGE LOG ================================================================================= \\
 
 					$ai4seo_debug_messages_container_for_clipboard = array();
 
+			echo '<section>';
 					echo "<div class='card ai4seo-form-section ai4seo-troubleshooting-settings-card'>";
 					echo '<h3 class="ai4seo-help-subheading">';
 					echo '<i class="dashicons dashicons-media-text"></i>';
@@ -2172,9 +2224,8 @@ foreach ( $ai4seo_credits_packs as $ai4seo_this_payg_stripe_price_id => $ai4seo_
 					echo '</div>';
 					echo '</div>';
 
-					echo "<div class='ai4seo-buttons-wrapper ai4seo-help-debug-log-buttons'>";
 			if ( ! empty( $ai4seo_debug_message_entries ) ) {
-
+				echo "<div class='ai4seo-buttons-wrapper ai4seo-help-debug-log-buttons'>";
 				// Offer clipboard and clear actions only when there is stored database output to act on.
 				echo "<button type='button' class='ai4seo-button ai4seo-copy-to-clipboard ai4seo-debug-log-copy-button' data-clipboard-text='" . esc_attr( implode( "\n", $ai4seo_debug_messages_container_for_clipboard ) ) . "' title='" . esc_attr__( 'Copy debug log to clipboard', 'ai-for-seo' ) . "'>";
 					ai4seo_echo_wp_kses( ai4seo_get_svg_tag( 'copy' ) . ' ' . esc_html__( 'Copy debug log to clipboard', 'ai-for-seo' ) );
@@ -2185,11 +2236,101 @@ foreach ( $ai4seo_credits_packs as $ai4seo_this_payg_stripe_price_id => $ai4seo_
 				echo "<button type='button' class='ai4seo-button ai4seo-abort-button ai4seo-clear-debug-log-button ai4seo-lockable' title='" . esc_attr__( 'Clear debug log', 'ai-for-seo' ) . "'>";
 					ai4seo_echo_wp_kses( ai4seo_get_svg_tag( 'circle-xmark' ) . ' ' . esc_html__( 'Clear log', 'ai-for-seo' ) );
 				echo '</button>';
-
+				echo '</div>';
 			}
-					echo '</div>';
+			echo '</section>';
 
-					echo "<div class='ai4seo-large-gap'></div>";
+			// === RESET PLUGIN DATA ===================================================================== \\
+
+			echo "<div class='ai4seo-form ai4seo-unsaved-changes-warnings'>";
+			echo "<div class='card ai4seo-form-section ai4seo-troubleshooting-settings-card'>";
+
+			// Headline.
+			echo '<h3 class="ai4seo-help-subheading">';
+			echo '<i class="dashicons dashicons-image-rotate"></i>';
+			echo esc_html__( 'Reset plugin data', 'ai-for-seo' );
+			echo '</h3>';
+
+			echo "<div class='ai4seo-form-item'>";
+			echo "<label for='ai4seo-troubleshooting-reset-cache'>";
+			echo esc_html__( 'Choose the data you want to reset:', 'ai-for-seo' );
+			echo '</label>';
+
+			echo "<div class='ai4seo-form-item-input-wrapper'>";
+
+			ai4seo_echo_wp_kses( ai4seo_get_select_all_checkbox( 'ai4seo-troubleshooting-reset-checkbox' ) );
+			echo "<div class='ai4seo-medium-gap'></div>";
+
+			// Reset cache.
+			echo "<div class='ai4seo-form-multiple-inputs'>";
+			echo "<input type='checkbox' id='ai4seo-troubleshooting-reset-cache' name='ai4seo-troubleshooting-reset-checkbox[]' />";
+			echo "<label for='ai4seo-troubleshooting-reset-cache'>" . esc_html__( 'Reset cache', 'ai-for-seo' ) . '</label>';
+			echo '</div>';
+
+			// Reset notifications.
+			echo "<div class='ai4seo-form-multiple-inputs'>";
+			echo "<input type='checkbox' id='ai4seo-troubleshooting-reset-notifications' name='ai4seo-troubleshooting-reset-checkbox[]' />";
+			echo "<label for='ai4seo-troubleshooting-reset-notifications'>" . esc_html__( 'Reset notifications', 'ai-for-seo' ) . '</label>';
+			$ai4seo_notifications_tooltip = __( 'Dismissed notifications will be reset and eventually reappear in the notifications section of the plugin.', 'ai-for-seo' );
+			ai4seo_echo_wp_kses( ai4seo_get_icon_with_tooltip_tag( $ai4seo_notifications_tooltip ) );
+			echo '</div>';
+
+			// Reset environmental variables.
+			echo "<div class='ai4seo-form-multiple-inputs'>";
+			echo "<input type='checkbox' id='ai4seo-troubleshooting-reset-env' name='ai4seo-troubleshooting-reset-checkbox[]' />";
+			echo "<label for='ai4seo-troubleshooting-reset-env'>" . esc_html__( 'Reset environmental variables', 'ai-for-seo' ) . '</label>';
+			$ai4seo_environmental_variables_tooltip = __( '<strong>This will reset all environmental variables.</strong><br>Use this option if you are advised to do so by our support team.<br><br><strong>Note:</strong> You will need to re-enter your license data after using this option.', 'ai-for-seo' );
+			ai4seo_echo_wp_kses( ai4seo_get_icon_with_tooltip_tag( $ai4seo_environmental_variables_tooltip ) );
+			echo '</div>';
+
+			// Reset plugin settings.
+			echo "<div class='ai4seo-form-multiple-inputs'>";
+			echo "<input type='checkbox' id='ai4seo-troubleshooting-reset-settings' name='ai4seo-troubleshooting-reset-checkbox[]' />";
+			echo "<label for='ai4seo-troubleshooting-reset-settings'>" . esc_html__( 'Reset plugin settings', 'ai-for-seo' ) . '</label>';
+			$ai4seo_settings_tooltip = __( '<strong>This will reset all settings across the following pages:</strong><br>Settings Page, Account Page (license data will be kept), Pay-As-You-Go Settings, and Autopilot Settings.<br><br>To reset only the Settings Page, please use the "Restore Default" button on that page.', 'ai-for-seo' );
+			ai4seo_echo_wp_kses( ai4seo_get_icon_with_tooltip_tag( $ai4seo_settings_tooltip ) );
+			echo '</div>';
+
+			$ai4seo_index_receipt = ai4seo_index_reset_receipt( ai4seo_get_raw_option_snapshot( AI4SEO_INDEX_MAINTENANCE_OPTION ) );
+			if ( null !== $ai4seo_index_receipt ) {
+				echo "<div class='ai4seo-form-multiple-inputs'>";
+				echo "<input type='checkbox' id='ai4seo-troubleshooting-reset-indexes' name='ai4seo-troubleshooting-reset-checkbox[]' data-request='" . esc_attr( wp_generate_uuid4() ) . "' data-previous-request='" . esc_attr( $ai4seo_index_receipt ) . "' />";
+				echo "<label for='ai4seo-troubleshooting-reset-indexes'>" . esc_html__( 'Reset title index and analysis data', 'ai-for-seo' ) . '</label>';
+				ai4seo_echo_wp_kses( ai4seo_get_icon_with_tooltip_tag( esc_html__( 'Analysis data will be rebuilt in the background. The title index is rebuilt only when natural title sorting is enabled. The index reset preserves queued jobs, manual preferences and SEO content.', 'ai-for-seo' ) ) );
+				echo '</div>';
+			}
+
+			// Reset generated data.
+			if ( $ai4seo_generated_data_reset_post_type_counts ) {
+				echo "<div class='ai4seo-form-multiple-inputs'>";
+				echo '<span>' . esc_html__( 'Remove AI-generated data for:', 'ai-for-seo' ) . '</span>';
+				ai4seo_echo_wp_kses( ai4seo_get_icon_with_tooltip_tag( $ai4seo_reset_generated_data_tooltip ) );
+				echo '</div>';
+
+				ai4seo_echo_wp_kses(
+					ai4seo_get_generated_data_reset_post_type_checkboxes_html(
+						'ai4seo-troubleshooting-reset-checkbox',
+						'ai4seo-troubleshooting-reset-generated-data-post-type-checkbox',
+						'ai4seo-troubleshooting-reset-generated-data',
+						$ai4seo_generated_data_reset_post_type_counts
+					)
+				);
+			}
+
+			echo "<div class='ai4seo-medium-gap'></div>";
+
+			// The reset confirmation reads this explanation when generated data is selected.
+			echo "<div id='ai4seo-reset-generated-data-tooltip-text' class='ai4seo-display-none'>";
+			ai4seo_echo_wp_kses( $ai4seo_reset_generated_data_tooltip );
+			echo '</div>';
+			echo '</div>';
+			echo '</div>';
+			echo '</div>';
+
+			// Reset button.
+			ai4seo_echo_wp_kses( ai4seo_get_submit_button_tag( esc_html__( 'Reset selected data', 'ai-for-seo' ), 'ai4seo-start-inactive ai4seo-lockable ai4seo-troubleshooting-reset-button', 'ai4seo_confirm_reset_plugin_data();' ) );
+			echo '</div>';
+			echo '</div>';
 
 
 					echo '</div>';

@@ -2348,6 +2348,7 @@ function ai4seo_get_translated_generation_language_options(): array {
 		'macedonian'           => esc_html__( 'Macedonian', 'ai-for-seo' ),
 		'maltese'              => esc_html__( 'Maltese', 'ai-for-seo' ),
 		'norwegian'            => esc_html__( 'Norwegian', 'ai-for-seo' ),
+		'persian'              => esc_html__( 'Persian (Farsi)', 'ai-for-seo' ),
 		'polish'               => esc_html__( 'Polish', 'ai-for-seo' ),
 		'european portuguese'  => esc_html__( 'Portuguese (Europe)', 'ai-for-seo' ),
 		'brazilian portuguese' => esc_html__( 'Portuguese (Brazil)', 'ai-for-seo' ),
@@ -2385,7 +2386,7 @@ function ai4seo_get_chart_legend_translation( string $legend_identifier ): strin
 		case 'eligible_for_auto_queue':
 			return __( 'Eligible for Auto Queue', 'ai-for-seo' );
 		case 'missing':
-			return __( 'Missing SEO', 'ai-for-seo' );
+			return __( 'Missing Fields', 'ai-for-seo' );
 		case 'failed':
 			return __( 'Failed', 'ai-for-seo' );
 		default:
@@ -3635,6 +3636,25 @@ function ai4seo_get_generated_data_reset_post_type_label( string $post_type ): s
 
 
 /**
+ * Normalize a post type and count for the generated-data reset controls.
+ *
+ * @param string|int $post_type Post type key from the count map.
+ * @param mixed      $count     Number of generated entries.
+ * @return array|null Post type and absolute count, or null if either is empty.
+ */
+function ai4seo_normalize_generated_data_reset_post_type_entry( $post_type, $count ): ?array {
+	$post_type = sanitize_key( $post_type );
+	$count     = absint( $count );
+
+	if ( ! $post_type || ! $count ) {
+		return null;
+	}
+
+	return array( $post_type, $count );
+}
+
+
+/**
  * Returns generated-data reset checkboxes by post type.
  *
  * @param string $input_name Input name without array brackets.
@@ -3658,13 +3678,14 @@ function ai4seo_get_generated_data_reset_post_type_checkboxes_html( string $inpu
 	$id_prefix       = sanitize_html_class( $id_prefix );
 	$checkboxes_html = '';
 
-	foreach ( $generated_data_post_type_counts as $this_post_type => $this_num_generated_entries ) {
-		$this_post_type             = sanitize_key( $this_post_type );
-		$this_num_generated_entries = absint( $this_num_generated_entries );
+	foreach ( $generated_data_post_type_counts as $post_type => $count ) {
+		$entry = ai4seo_normalize_generated_data_reset_post_type_entry( $post_type, $count );
 
-		if ( ! $this_post_type || ! $this_num_generated_entries ) {
+		if ( null === $entry ) {
 			continue;
 		}
+
+		list( $this_post_type, $this_num_generated_entries ) = $entry;
 
 		$this_input_id          = sanitize_html_class( $id_prefix . '-' . $this_post_type );
 		$this_input_classes     = trim( 'ai4seo-generated-data-reset-post-type-checkbox ' . $input_class );
@@ -3684,7 +3705,7 @@ function ai4seo_get_generated_data_reset_post_type_checkboxes_html( string $inpu
 			: 'ai4seo-generated-data-reset-full-reset-note ' . $note_context_class . ' ai4seo-display-none';
 
 		$checkboxes_html     .= "<div class='" . esc_attr( $note_css_class ) . "' role='status'>";
-			$checkboxes_html .= esc_html__( 'All generated data will be removed because every entry type is selected.', 'ai-for-seo' );
+			$checkboxes_html .= esc_html__( 'Generated data will be removed for all entry types shown here. Manually written or edited SEO fields will be kept.', 'ai-for-seo' );
 		$checkboxes_html     .= '</div>';
 	}
 
@@ -3709,13 +3730,14 @@ function ai4seo_get_generated_data_reset_post_type_options_html( array $generate
 
 	$options_html = '';
 
-	foreach ( $generated_data_post_type_counts as $this_post_type => $this_num_generated_entries ) {
-		$this_post_type             = sanitize_key( $this_post_type );
-		$this_num_generated_entries = absint( $this_num_generated_entries );
+	foreach ( $generated_data_post_type_counts as $post_type => $count ) {
+		$entry = ai4seo_normalize_generated_data_reset_post_type_entry( $post_type, $count );
 
-		if ( ! $this_post_type || ! $this_num_generated_entries ) {
+		if ( null === $entry ) {
 			continue;
 		}
+
+		list( $this_post_type, $this_num_generated_entries ) = $entry;
 
 		$this_post_type_label            = ai4seo_get_generated_data_reset_post_type_label( $this_post_type );
 		$this_post_type_label_with_count = $this_post_type_label . ' (' . ai4seo_format_number_i18n( $this_num_generated_entries ) . ')';

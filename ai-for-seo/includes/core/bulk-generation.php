@@ -1380,9 +1380,10 @@ function ai4seo_get_bulk_action_required_status_sources( string $action, string 
  * Read one queue's operational readiness without repairing collections or ownership.
  *
  * @param string $context Queue context.
+ * @param bool   $check_update Whether to include update progress. The migration verifies the underlying queue independently.
  * @return array Status, per-source diagnostics and known Pending count.
  */
-function ai4seo_get_bulk_generation_context_readiness( string $context ): array {
+function ai4seo_get_bulk_generation_context_readiness( string $context, bool $check_update = true ): array {
 	$options = ai4seo_get_bulk_generation_queue_options_by_context( $context );
 	$result  = array(
 		'status'          => 'ready',
@@ -1395,7 +1396,7 @@ function ai4seo_get_bulk_generation_context_readiness( string $context ): array 
 		$result['blocked_sources'] = array( 'status_storage_migration' );
 		return $result;
 	}
-	if ( ! ai4seo_is_plugin_update_context_ready( $context, true ) ) {
+	if ( $check_update && ! ai4seo_is_plugin_update_context_ready( $context, true ) ) {
 		$result['status']            = 'context_blocked';
 		$result['blocked_sources'][] = 'update_settings';
 	}

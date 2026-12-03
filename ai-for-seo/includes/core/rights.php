@@ -14,6 +14,21 @@ if ( ! defined( 'ABSPATH' ) ) {
 // ¯¯¯¯¯¯¯¯¯¯¯¯¯¯¯¯¯¯¯¯¯¯¯¯¯¯¯¯¯¯¯¯¯¯¯¯¯¯¯¯¯¯¯¯¯¯¯¯¯¯¯¯¯¯¯¯¯¯¯¯¯¯¯¯¯¯¯¯¯¯¯¯¯¯¯¯¯¯¯¯¯¯¯¯¯¯¯¯¯¯¯.
 
 /**
+ * Compare normalized unsigned decimal strings without converting them to numbers.
+ *
+ * @param string $digits Non-empty decimal digits without leading zeros.
+ * @param string $limit  Upper bound in the same format.
+ * @return bool Whether the digits represent a value above the limit.
+ */
+function ai4seo_incognito_digits_exceed_limit( string $digits, string $limit ): bool {
+	$length       = strlen( $digits );
+	$limit_length = strlen( $limit );
+
+	return $length > $limit_length || ( $length === $limit_length && strcmp( $digits, $limit ) > 0 );
+}
+
+
+/**
  * Normalize an incognito-mode owner to a canonical identifier.
  *
  * Legacy options may contain integer-equivalent floats, decimals, exponents, or leading plus
@@ -66,13 +81,10 @@ function ai4seo_normalize_incognito_mode_user_id( $user_id ): ?int {
 	$exponent_digits    = ltrim( $exponent_text, '+-' );
 	$exponent_digits    = ltrim( $exponent_digits, '0' );
 	$maximum_exponent   = strlen( $all_digits ) + strlen( (string) PHP_INT_MAX );
-	$maximum_as_string  = (string) $maximum_exponent;
 	$exponent_magnitude = 0;
 
 	if ( '' !== $exponent_digits ) {
-		if ( strlen( $maximum_as_string ) < strlen( $exponent_digits )
-			|| ( strlen( $maximum_as_string ) === strlen( $exponent_digits ) && 0 > strcmp( $maximum_as_string, $exponent_digits ) )
-		) {
+		if ( ai4seo_incognito_digits_exceed_limit( $exponent_digits, (string) $maximum_exponent ) ) {
 			return null;
 		}
 
@@ -106,11 +118,7 @@ function ai4seo_normalize_incognito_mode_user_id( $user_id ): ?int {
 	}
 
 	// Confirm the exact normalized identifier fits the platform integer range before casting it.
-	$maximum_integer_user_id = (string) PHP_INT_MAX;
-
-	if ( strlen( $maximum_integer_user_id ) < strlen( $integer_digits )
-		|| ( strlen( $maximum_integer_user_id ) === strlen( $integer_digits ) && 0 > strcmp( $maximum_integer_user_id, $integer_digits ) )
-	) {
+	if ( ai4seo_incognito_digits_exceed_limit( $integer_digits, (string) PHP_INT_MAX ) ) {
 		return null;
 	}
 

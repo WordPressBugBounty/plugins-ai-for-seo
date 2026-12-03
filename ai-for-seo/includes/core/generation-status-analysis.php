@@ -930,7 +930,7 @@ function ai4seo_try_start_posts_table_analysis(
  * @return bool Whether post table analysis may run.
  */
 function ai4seo_is_posts_table_analysis_possible( bool $debug = false, bool $allow_debug_heavy_db_operations = false ): bool {
-	if ( ai4seo_is_post_state_storage_paused() ) {
+	if ( ai4seo_is_post_state_storage_paused() || isset( ai4seo_read_post_state_storage_status()['resetting_analysis'] ) ) {
 		return false;
 	}
 	// Heavy DB operations are the global gate for post table analysis.
@@ -1082,7 +1082,7 @@ function ai4seo_run_posts_table_analysis_task_under_lock(
 	}
 
 	// A storage transition freezes the scan checkpoint; it is not a heavy-work cancellation.
-	if ( ai4seo_is_post_state_storage_paused() ) {
+	if ( ai4seo_is_post_state_storage_paused() || isset( ai4seo_read_post_state_storage_status()['resetting_analysis'] ) ) {
 		return false;
 	}
 
@@ -1150,6 +1150,10 @@ function ai4seo_run_posts_table_analysis_task_under_lock(
 		}
 	}
 
+	$index_repair = 'index_repair' === $start_reason;
+	if ( $index_repair ) {
+		$start_reason = 'repair';
+	}
 	$admission = ai4seo_admit_analysis_refresh( $environmental_snapshot['values'], $restart_if_completed, $reset_before_run, $start_reason );
 	if ( 'run' !== $admission ) {
 		return 'deferred' === $admission;
@@ -1363,7 +1367,12 @@ function ai4seo_run_posts_table_analysis_task_under_lock(
 		$max_runs_per_task  = 1;
 		$total_max_run_time = 1;
 	}
-	$work_deadline = ( $background ? $task_started_at : hrtime( true ) ) + $total_max_run_time * 1000000000;
+	if ( $index_repair ) {
+		$total_max_run_time  = 5;
+		$max_runs_per_task   = 1000;
+		$usleep_between_runs = 1000;
+	}
+	$work_deadline = ( $background || $index_repair ? $task_started_at : hrtime( true ) ) + $total_max_run_time * 1000000000;
 	if ( $is_dashboard ) {
 		// Init and rendering can both enter the worker; they share one request budget.
 		if ( ! isset( $dashboard_deadlines[ $wpdb->options ] ) ) {
@@ -1431,7 +1440,7 @@ function ai4seo_run_posts_table_analysis_task_under_lock(
 				break;
 			}
 
-			$is_finished = ai4seo_perform_posts_table_analysis( $posts_table_analysis_last_post_id, $debug );
+			$is_finished = ai4seo_perform_posts_table_analysis( $posts_table_analysis_last_post_id, $debug, $index_repair );
 
 			if ( $is_finished ) {
 				break;
@@ -2342,15 +2351,16 @@ function ai4seo_read_posts_table_analysis_post_id_options( array $option_names, 
 
 
 /**
- * Performs posts table analysis for a certain number of rows
+ * Analyze one batch of posts and advance the stored cursor.
  *
- * @param int  $posts_table_analysis_last_post_id the last post id that was analyzed.
- * @param bool $debug if true, debug information will be printed.
- * @return bool true if the analysis is completed, false otherwise
+ * @param int  $posts_table_analysis_last_post_id Last post ID analyzed.
+ * @param bool $debug Whether to print diagnostic information.
+ * @param bool $index_repair Whether to use the indexed storage batch size during repair.
+ * @return bool Whether the analysis is complete.
  */
-function ai4seo_perform_posts_table_analysis( int $posts_table_analysis_last_post_id, bool $debug ): bool {
+function ai4seo_perform_posts_table_analysis( int $posts_table_analysis_last_post_id, bool $debug, bool $index_repair = false ): bool {
 	global $wpdb;
-	if ( ai4seo_is_post_state_storage_paused() ) {
+	if ( ai4seo_is_post_state_storage_paused() || isset( ai4seo_read_post_state_storage_status()['resetting_analysis'] ) ) {
 		return false;
 	}
 
@@ -2366,7 +2376,7 @@ function ai4seo_perform_posts_table_analysis( int $posts_table_analysis_last_pos
 	}
 
 	$allowed_attachment_mime_types = ai4seo_get_allowed_attachment_mime_types();
-	$total_rows_per_run            = ai4seo_get_database_chunk_size();
+	$total_rows_per_run            = $index_repair ? ai4seo_post_state_batch_size() : ai4seo_get_database_chunk_size();
 
 	// Cursor-based pagination query.
 	$raw_posts_query = $wpdb->prepare(
@@ -6551,12 +6561,14 @@ function ai4seo_get_posts_table_analysis_readiness(): array {
 			$readable = false;
 		}
 	}
-	$values        = $readable ? $values : array();
-	$progress      = $values[ AI4SEO_ENVIRONMENTAL_VARIABLE_POSTS_TABLE_ANALYSIS_PROGRESS ] ?? array();
-	$complete      = $readable && 2 === (int) ( $progress['version'] ?? 0 )
+	$values         = $readable ? $values : array();
+	$progress       = $values[ AI4SEO_ENVIRONMENTAL_VARIABLE_POSTS_TABLE_ANALYSIS_PROGRESS ] ?? array();
+	$scan_completed = $readable && 2 === (int) ( $progress['version'] ?? 0 )
 		&& 'completed' === ( $values[ AI4SEO_ENVIRONMENTAL_VARIABLE_POSTS_TABLE_ANALYSIS_STATE ] ?? '' )
 		&& 'idle' === ( $values[ AI4SEO_ENVIRONMENTAL_VARIABLE_GENERATION_STATUS_SUMMARY_REBUILD_STATE ] ?? 'idle' )
 		&& empty( $progress['failure'] );
+	// During a rebuild, admission uses the published generation while edit-only counts also require a completed scan.
+	$complete      = $scan_completed;
 	$storage_state = $values[ AI4SEO_ENVIRONMENTAL_VARIABLE_POST_STATE_STORAGE ] ?? array();
 	if ( ! ai4seo_validate_post_state_storage_status( $storage_state ) ) {
 		$readable = false;
@@ -6566,22 +6578,33 @@ function ai4seo_get_posts_table_analysis_readiness(): array {
 		$progress = $storage_state['published_progress'];
 		$complete = 'active' === $storage_state['phase'] && empty( $storage_state['live_invalidated'] );
 	}
+	$pending_options = array();
+	$edits_pending   = false;
 	if ( ! $readable ) {
-		$pending         = null;
-		$pending_options = array();
+		$pending = null;
 	} elseif ( ai4seo_uses_post_state_tables() ) {
 		// Table-backed admission fences pending IDs individually. A repair marker is not
 		// an unreadable context: unrelated verified posts may still enter the queue.
-		$rows = ai4seo_post_state_query( 'SELECT 1 FROM {{work}} WHERE kind=1 LIMIT 1', array(), true );
+		// Some legacy imports retained the repair deadline only in the compact JSON payload.
+		$check_edits   = $scan_completed && $complete && empty( $progress['blocked_options'] );
+		$expression    = $check_edits ? 'CASE WHEN expires_at > 0 THEN 0 ELSE NOT EXISTS (
+			SELECT 1 FROM {{work}} WHERE kind=1 AND expires_at=0 AND INSTR(payload, {{repair_key}})>0
+		) END' : '0';
+		$rows          = ai4seo_post_state_query(
+			'SELECT ' . $expression . ' AS edits_only FROM {{work}} FORCE INDEX (expiry) WHERE kind=1 ORDER BY expires_at DESC LIMIT 1',
+			array( 'repair_key' => '"retry_at":' ),
+			true
+		);
+		$edits_pending = ! empty( $rows[0]['edits_only'] );
 		// Preserve the aggregate catch-up flag for coverage filters; only admission is per-ID.
-		$pending_options = array();
-		$pending         = null === $rows ? null : array( 'value' => $rows );
-		$readable        = null !== $rows;
+		$pending  = null === $rows ? null : array( 'value' => $rows );
+		$readable = null !== $rows;
 	} else {
-		$pending         = ai4seo_read_analysis_reconciliation_snapshot();
-		$pending_options = array();
+		$pending       = ai4seo_read_analysis_reconciliation_snapshot();
+		$edits_pending = ! empty( $pending['value'] );
 		foreach ( $pending['value'] ?? array() as $entry ) {
 			if ( isset( $entry['retry_at'] ) ) {
+				$edits_pending = false;
 				continue;
 			}
 			foreach ( $entry['options'] ?? ai4seo_get_generation_status_summary_source_option_names() as $option ) {
@@ -6592,6 +6615,7 @@ function ai4seo_get_posts_table_analysis_readiness(): array {
 	$result = array(
 		'read_succeeded'  => $readable,
 		'complete'        => $complete && null !== $pending && ! $pending['value'],
+		'edits_pending'   => $edits_pending && $scan_completed && $complete && empty( $progress['blocked_options'] ),
 		'contexts'        => array(),
 		'blocked_options' => $progress['blocked_options'] ?? array(),
 	);

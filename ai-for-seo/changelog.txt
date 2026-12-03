@@ -1,4 +1,15 @@
 == Changelog ==
+= 2.6.5 =
+* Reduced database storage for SEO analysis on large sites and added a way to rebuild list statistics while preserving queued work and saved SEO content.
+* Preserved manually written SEO fields when resetting AI-generated data, including edits to previously generated text.
+* Added optional natural title sorting for numbered entries so Article 2 can appear before Article 10.
+* Kept the last confirmed filter counts visible while SEO analysis updates and made it easier to clear a search within the current filter.
+* Improved detection of titles, descriptions and keywords supplied by All in One SEO, including values built from templates.
+* Preserved accented characters and emoji when saving SEO text on sites with older database connections.
+* Corrected preview links and translated SEO prefixes and suffixes when editing posts in another WPML language.
+* Added the generated field names to recent activity so you can see which metadata or media attributes changed.
+* Bug Fixes & Maintenance: Fixed 2 minor bugs affecting offer notifications and contact preference updates.
+
 = 2.6.4 =
 * Reduced background work on sites with large category, tag, and product attribute lists by processing changed terms between weekly checks.
 * Preserved saved SEO metadata when a WooCommerce product attribute is renamed more than once.

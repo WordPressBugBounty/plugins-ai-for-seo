@@ -17,10 +17,7 @@ if ( ! defined( 'ABSPATH' ) ) {
  */
 function ai4seo_process_save_anything_activation_preferences( array &$updates ) {
 	// The v2 form is preflighted and committed with its display settings by save-anything.
-	if ( ! array_key_exists( 'activation_plugin', $updates ) ) {
-		return null;
-	}
-	if ( ! array_key_exists( 'activation_original', $updates ) ) {
+	if ( ! array_key_exists( 'activation_plugin', $updates ) || ! array_key_exists( 'activation_original', $updates ) ) {
 		return null;
 	}
 	if ( ! ai4seo_can_administer_plugin() ) {
@@ -84,7 +81,11 @@ function ai4seo_validate_activation_preferences_save( array $updates ) {
 	}
 	// Keep the rendered revision through validation, durable queuing and transport.
 	$input['expected_revision'] = $original['expected_revision'];
-	if ( $input === $original && true !== ( $updates['notification_reactivate'] ?? false ) ) {
+	$draft                      = $original['displayed'] ?? array();
+	unset( $original['displayed'] );
+	$reviewed = true === ( $updates['notification_retry'] ?? false );
+	if ( true !== ( $updates['notification_reactivate'] ?? false )
+		&& ( $input === $original || ( ! $reviewed && $draft && array_replace( $original, $draft ) === $input ) ) ) {
 		return array();
 	}
 	$data = ai4seo_get_activation_data( true );
@@ -97,5 +98,7 @@ function ai4seo_validate_activation_preferences_save( array $updates ) {
 	if ( $input['email'] && ( ! isset( ai4seo_get_country_names()[ $input['country'] ] ) || ! is_email( $input['address'] ) || strlen( $input['address'] ) > 254 ) ) {
 		return new WP_Error( 5092702, __( 'Select your country and enter a valid email address.', 'ai-for-seo' ) );
 	}
+	// An unchecked box on a contact-only edit does not authorize withdrawing a newer remote opt-in.
+	$input['withdraw_email'] = ! $input['email'] && ! empty( $original['email'] ) && ( $reviewed || ( $draft['email'] ?? true ) );
 	return $input;
 }

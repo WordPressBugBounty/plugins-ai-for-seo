@@ -86,6 +86,42 @@ function ai4seo_get_post_language_code_by_multilanguage_plugins( int $post_id ):
 
 
 /**
+ * Resolve the editor preview permalink in the edited post's WPML language.
+ *
+ * @param int $post_id Post being edited.
+ * @return string|false Public permalink or false if the post does not exist.
+ */
+function ai4seo_get_metadata_editor_post_permalink( int $post_id ) {
+	$language = ai4seo_get_post_language_code_by_multilanguage_plugins( $post_id );
+
+	// phpcs:disable WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedHooknameFound -- WPML's public hooks scope permalink filters to the edited post.
+	if ( '' === $language || apply_filters( 'wpml_current_language', null ) === $language ) {
+		return get_permalink( $post_id );
+	}
+
+	do_action( 'wpml_switch_language', $language );
+	try {
+		return get_permalink( $post_id );
+	} finally {
+		do_action( 'wpml_switch_language', null );
+	}
+	// phpcs:enable WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedHooknameFound
+}
+
+
+/**
+ * Get the name of a metadata affix in the WPML String Translation catalog.
+ *
+ * @param string $setting    Prefix or suffix setting name.
+ * @param string $identifier Metadata field identifier.
+ * @return string WPML string name.
+ */
+function ai4seo_get_wpml_metadata_affix_string_name( string $setting, string $identifier ): string {
+	return $setting . ':' . $identifier;
+}
+
+
+/**
  * Register the original metadata affixes in WPML String Translation.
  *
  * @return bool Whether registration finished or String Translation is inactive.
@@ -110,7 +146,7 @@ function ai4seo_register_wpml_metadata_affixes(): bool {
 					do_action(
 						'wpml_register_single_string', // phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedHooknameFound -- WPML public API.
 						AI4SEO_WPML_STRING_CONTEXT,
-						$setting . ':' . $identifier,
+						ai4seo_get_wpml_metadata_affix_string_name( $setting, $identifier ),
 						$value,
 						false,
 						$source_language
@@ -156,7 +192,10 @@ function ai4seo_unregister_cleared_wpml_metadata_affixes( array $changes ): bool
 				if ( '' !== ( $current['settings'][ $setting ][ $identifier ] ?? '' ) ) {
 					continue;
 				}
-				if ( ! function_exists( 'icl_unregister_string' ) || false === icl_unregister_string( AI4SEO_WPML_STRING_CONTEXT, $setting . ':' . $identifier ) ) {
+				if ( ! function_exists( 'icl_unregister_string' ) || false === icl_unregister_string(
+					AI4SEO_WPML_STRING_CONTEXT,
+					ai4seo_get_wpml_metadata_affix_string_name( $setting, $identifier )
+				) ) {
 					$complete = false;
 				}
 			} catch ( Throwable $exception ) {
@@ -220,7 +259,7 @@ function ai4seo_get_localized_metadata_affixes( int $post_id, ?array $term_sourc
 				'wpml_translate_single_string', // phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedHooknameFound -- WPML public API.
 				$original,
 				AI4SEO_WPML_STRING_CONTEXT,
-				$settings[ $index ] . ':' . $identifier,
+				ai4seo_get_wpml_metadata_affix_string_name( $settings[ $index ], $identifier ),
 				$language
 			);
 			if ( is_string( $translated ) && '' !== trim( $translated ) && $original !== $translated

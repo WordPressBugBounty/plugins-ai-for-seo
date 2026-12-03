@@ -1021,6 +1021,18 @@ if ( ! $ai4seo_latest_activity ) {
 		$ai4seo_this_latest_activity_message_parts = ai4seo_get_latest_activity_message_parts( $ai4seo_this_latest_activity_entry );
 		echo esc_html( ai4seo_mb_substr( $ai4seo_this_latest_activity_message_parts['summary'], 0, 160 ) );
 
+		if ( ! empty( $ai4seo_this_latest_activity_message_parts['remaining_fields'] ) ) {
+			$ai4seo_remaining_fields = $ai4seo_this_latest_activity_message_parts['remaining_fields'];
+			echo ' <details class="ai4seo-latest-activity-fields"><summary>';
+			printf(
+				/* translators: %s: Number of additional generated fields. */
+				esc_html__( '(+%s)', 'ai-for-seo' ),
+				esc_html( ai4seo_format_number_i18n( count( $ai4seo_remaining_fields ) ) )
+			);
+			echo '<span class="screen-reader-text"> ' . esc_html__( 'Additional generated fields', 'ai-for-seo' ) . '</span></summary>';
+			echo '<div>' . esc_html( wp_sprintf_l( '%l', $ai4seo_remaining_fields ) ) . '</div></details>';
+		}
+
 		if ( '' !== $ai4seo_this_latest_activity_message_parts['details'] ) {
 			echo '<br>';
 			echo "<span class='ai4seo-latest-activity-item-details'>" . esc_html( $ai4seo_this_latest_activity_message_parts['details'] ) . '</span>';

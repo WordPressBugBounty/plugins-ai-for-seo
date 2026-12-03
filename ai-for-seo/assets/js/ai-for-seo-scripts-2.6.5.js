@@ -1469,7 +1469,7 @@ function ai4seo_init_help_page_search_field() {
 		}
 
 		// Restrict every search instance to its own help container so duplicate desktop/mobile layouts do not affect each other.
-		const $help_content = ai4seo_normalize_$( $this_search_input.closest( '.ai4seo-help-content' ) );
+		const $help_content = ai4seo_normalize_$( $this_search_input.closest( '.ai4seo-troubleshooting-faq, .ai4seo-help-content' ) );
 
 		if (!ai4seo_exists_$( $help_content )) {
 			console.warn( ai4seo_get_plugin_name() + ': Help content missing in ai4seo_help_search_keyup_handler() — cannot filter FAQ results.' );
@@ -9333,6 +9333,11 @@ function ai4seo_init_tooltips(scope = null) {
 
 	if (ai4seo_exists_$( $tooltip_triggers )) {
 		$tooltip_triggers.off( 'keydown' + tooltip_event_namespace + ' focusout' + tooltip_event_namespace );
+		$tooltip_triggers.filter( '.ai4seo-last-count-tooltip button' )
+			.off( 'focusin' + tooltip_event_namespace )
+			.on( 'focusin' + tooltip_event_namespace, function (event) {
+				ai4seo_show_tooltip( ai4seo_get_tooltip_for_holder_$( jQuery( this ).parent() ), event );
+			} );
 
 		$tooltip_triggers.on(
 			'keydown' + tooltip_event_namespace,
@@ -10392,7 +10397,7 @@ function ai4seo_show_content_type_status_filter_hydration_error(status_filter_li
  * Hydrate deferred content-list status filters with exact counts.
  */
 function ai4seo_init_content_type_status_filter_hydration() {
-	const $status_filter_lists = ai4seo_normalize_$( '.ai4seo-content-list-status-filters[data-ai4seo-defer-status-filters="1"]' );
+	const $status_filter_lists = ai4seo_normalize_$( '.ai4seo-content-list-status-filters' );
 
 	if (!ai4seo_exists_$( $status_filter_lists )) {
 		return;
@@ -10406,70 +10411,236 @@ function ai4seo_init_content_type_status_filter_hydration() {
 			return;
 		}
 
-		$status_filter_list.attr( 'data-ai4seo-status-filters-loading', '1' );
-		const hydration_request = {};
-		$status_filter_list.data( 'ai4seo-status-request', hydration_request );
-		const quality_fingerprint = $status_filter_list.attr( 'data-ai4seo-quality-fingerprint' ) || '';
+		ai4seo_display_last_filter_counts( $status_filter_list );
+		const refresh = $status_filter_list.attr( 'data-ai4seo-refresh-counts' ) === '1';
+		if (refresh) {
+			ai4seo_schedule_filter_count_refresh( $status_filter_list );
+		} else if ($status_filter_list.attr( 'data-ai4seo-defer-status-filters' ) === '1') {
+			ai4seo_request_content_filter_counts( $status_filter_list, false );
+		}
+	} );
+}
 
-		const hydration_hidden_fields = ai4seo_get_content_type_status_filter_hydration_hidden_fields( $status_filter_list );
+function ai4seo_is_confirmed_filter_count(count) {
+	return Number.isSafeInteger( count ) && count >= 0;
+}
 
-		// Send only the active UI state; PHP derives post types, MIME types, and disabled authors from settings.
-		ai4seo_perform_ajax_call(
-			'ai4seo_get_content_type_status_filters',
-			{
-				content_context: String( $status_filter_list.attr( 'data-ai4seo-content-context' ) || '' ),
-				post_type: String( $status_filter_list.attr( 'data-ai4seo-post-type' ) || '' ),
-				filter_text: String( $status_filter_list.attr( 'data-ai4seo-filter-text' ) || '' ),
-				filter_status: String( $status_filter_list.attr( 'data-ai4seo-filter-status' ) || 'all' ),
-				orderby: String( $status_filter_list.attr( 'data-ai4seo-orderby' ) || 'id' ),
-				order: String( $status_filter_list.attr( 'data-ai4seo-order' ) || 'desc' ),
-				hidden_fields: hydration_hidden_fields,
-			},
-			true,
-			{},
-			false,
-			false
-		)
-			.then(
-                function (response) {
-				if (!$status_filter_list.get( 0 )?.isConnected || $status_filter_list.data( 'ai4seo-status-request' ) !== hydration_request) {
-					return;
+/** Keep historical numbers in the display layer, including verified but normally hidden zeros. */
+function ai4seo_display_last_filter_counts($list) {
+	const scope = $list.attr( 'data-ai4seo-count-scope' );
+	if (!scope || $list.attr( 'data-ai4seo-count-history' ) !== '1') {
+		return;
+	}
+	try {
+		const key = 'ai4seo-filter-counts-' + scope;
+		const previous = JSON.parse( window.sessionStorage.getItem( key ) || '{}' ) || {};
+		const counts = JSON.parse( $list.attr( 'data-ai4seo-counts' ) || '{}' );
+		const confirmed = {};
+		for (const status of ['complete', 'missing', 'waiting_to_queue']) {
+			const count = counts[status];
+			const last = previous[status];
+			if (ai4seo_is_confirmed_filter_count( count )) {
+				confirmed[status] = count;
+			} else if (ai4seo_is_confirmed_filter_count( last )) {
+				confirmed[status] = last;
+				const $row = $list.children( '.' + status );
+				const $icon = $row.children( '.ai4seo-last-count-tooltip' );
+				if (count === null && $icon.length) {
+					$row.find( 'a .count' ).text( '(' + ai4seo_format_number_i18n( last ) + ')' );
+					$icon.prop( 'hidden', false );
 				}
-				// Deferred counts cannot replace the source snapshot of the rows already shown.
-				if (response?.quality_version !== 2 || response?.quality_fingerprint !== quality_fingerprint || $status_filter_list.attr( 'data-ai4seo-quality-fingerprint' ) !== quality_fingerprint) {
-					throw new Error( wp.i18n.__( 'Status data changed. Reload this list to verify its current state.', 'ai-for-seo' ) );
-				}
-				const status_filter_html = String( response?.status_filter_html || '' );
-				const should_show_retry_all_failed_button = response?.show_retry_all_failed_button === true;
+			}
+		}
+		window.sessionStorage.setItem( key, JSON.stringify( confirmed ) );
+	} catch {
+		// Storage can be unavailable in privacy modes. The server's updating label remains usable.
+	}
+}
 
-				if (status_filter_html !== '') {
-					$status_filter_list.html( status_filter_html );
-				}
+function ai4seo_close_filter_count_tooltips($list) {
+	$list.find( '.ai4seo-last-count-tooltip .ai4seo-tooltip-holder' ).each( function () {
+		if (this.ai4seo_portaled_tooltip) {
+			ai4seo_hide_tooltip( jQuery( this.ai4seo_portaled_tooltip ), 0 );
+		}
+	} );
+}
 
+/** End polling without leaving a live-update promise beside historical or unknown counts. */
+function ai4seo_stop_filter_count_refresh($list, keep_history) {
+	$list.removeAttr( 'data-ai4seo-refresh-counts data-ai4seo-defer-status-filters' );
+	$list.find( '.ai4seo-content-list-status-filter-loading' ).remove();
+	ai4seo_close_filter_count_tooltips( $list );
+	$list.find( '.ai4seo-last-count-tooltip' ).each( function () {
+		const $icon = jQuery( this );
+		const $link = $icon.parent().children( 'a' );
+		const $count = $link.find( '.count' );
+		if (keep_history && !$icon.prop( 'hidden' )) {
+			$count.text( $count.text() + ' – ' + wp.i18n.__( 'Last confirmed', 'ai-for-seo' ) );
+		} else {
+			$count.text( '(' + wp.i18n.__( 'Unavailable', 'ai-for-seo' ) + ')' );
+		}
+		if ($icon.find( ':focus' ).length) {
+			$link.trigger( 'focus' );
+		}
+		$icon.remove();
+	} );
+	const $reload = jQuery( '<a>' ).attr( 'href', window.location.href ).text( wp.i18n.__( 'Reload list', 'ai-for-seo' ) );
+	$reload.on( 'click', function (event) {
+		if (!event.ctrlKey && !event.metaKey && !event.shiftKey && !event.altKey) {
+			// Navigating to the current fragment alone would leave the stale list in place.
+			event.preventDefault();
+			window.location.reload();
+		}
+	} );
+	$list.append( jQuery( '<li>' ).attr( 'aria-live', 'polite' ).append( ' | ', $reload ) );
+}
+
+/** Schedule at 5, 15 and 30 seconds, keeping at most one timer or request per list. */
+function ai4seo_schedule_filter_count_refresh($list) {
+	const delays = [5000, 10000, 15000];
+	const attempt = $list.data( 'ai4seo-refresh-attempt' ) || 0;
+	if (attempt >= delays.length) {
+		ai4seo_stop_filter_count_refresh( $list, true );
+		return;
+	}
+	if ($list.data( 'ai4seo-refresh-scheduled' )) {
+		return;
+	}
+	$list.data( 'ai4seo-refresh-scheduled', true );
+	function whenVisible() {
+		if (!$list.get( 0 ).isConnected || $list.attr( 'data-ai4seo-refresh-counts' ) !== '1') {
+			return;
+		}
+		if (document.hidden) {
+			document.addEventListener( 'visibilitychange', whenVisible, { once: true } );
+			return;
+		}
+		$list.removeData( 'ai4seo-refresh-scheduled' ).data( 'ai4seo-refresh-attempt', attempt + 1 );
+		ai4seo_request_content_filter_counts( $list, true, attempt + 1 < delays.length );
+	}
+	window.setTimeout( whenVisible, delays[attempt] );
+}
+
+/** Refresh display counts independently of the snapshot governing the rows and their bulk actions. */
+function ai4seo_request_content_filter_counts($status_filter_list, refresh, check_pending_only = false) {
+	const scope = $status_filter_list.attr( 'data-ai4seo-count-scope' );
+	$status_filter_list.attr( 'data-ai4seo-status-filters-loading', '1' );
+	const hydration_request = {};
+	$status_filter_list.data( 'ai4seo-status-request', hydration_request );
+	const quality_fingerprint = $status_filter_list.attr( 'data-ai4seo-quality-fingerprint' ) || '';
+
+	const hydration_hidden_fields = ai4seo_get_content_type_status_filter_hydration_hidden_fields( $status_filter_list );
+
+	function is_current_request() {
+		return $status_filter_list.get( 0 )?.isConnected && $status_filter_list.data( 'ai4seo-status-request' ) === hydration_request;
+	}
+
+	// Send only the active UI state; PHP derives post types, MIME types, and disabled authors from settings.
+	ai4seo_perform_ajax_call(
+		'ai4seo_get_content_type_status_filters',
+		{
+			content_context: String( $status_filter_list.attr( 'data-ai4seo-content-context' ) || '' ),
+			post_type: String( $status_filter_list.attr( 'data-ai4seo-post-type' ) || '' ),
+			filter_text: String( $status_filter_list.attr( 'data-ai4seo-filter-text' ) || '' ),
+			filter_status: String( $status_filter_list.attr( 'data-ai4seo-filter-status' ) || 'all' ),
+			orderby: String( $status_filter_list.attr( 'data-ai4seo-orderby' ) || 'id' ),
+			order: String( $status_filter_list.attr( 'data-ai4seo-order' ) || 'desc' ),
+			hidden_fields: hydration_hidden_fields,
+			refresh_counts: refresh ? '1' : '0',
+			pending_fingerprint: check_pending_only ? quality_fingerprint : '',
+		},
+		true,
+		{},
+		false,
+		false
+	)
+		.then( function (response) {
+			if (!is_current_request()) {
+				return;
+			}
+			// Deferred counts cannot replace the source snapshot of the rows already shown.
+			if (response?.reload_required || (scope && response?.count_scope && response.count_scope !== scope)) {
+				ai4seo_stop_filter_count_refresh( $status_filter_list, false );
+				return;
+			}
+			if (response?.quality_version !== 2
+				|| (scope && (response.count_scope !== scope || $status_filter_list.attr( 'data-ai4seo-count-scope' ) !== scope))
+				|| (!refresh && response.quality_fingerprint !== quality_fingerprint)
+				|| ($status_filter_list.attr( 'data-ai4seo-quality-fingerprint' ) || '') !== quality_fingerprint) {
+				throw new Error( wp.i18n.__( 'Status data changed. Reload this list to verify its current state.', 'ai-for-seo' ) );
+			}
+			if (refresh && response.counts_updating) {
+				ai4seo_schedule_filter_count_refresh( $status_filter_list );
+				return;
+			}
+			const $focused_row = $status_filter_list.find( ':focus' ).closest( 'li' );
+			const focused_status = $focused_row.attr( 'class' );
+			if (refresh) {
+				ai4seo_close_filter_count_tooltips( $status_filter_list );
+			}
+			if (response.status_counts) {
+				$status_filter_list.attr( 'data-ai4seo-counts', JSON.stringify( response.status_counts ) );
+			}
+			if (refresh && response.is_exact) {
+				// Keep the row snapshot intact; in particular, show a newly confirmed zero.
+				if ($focused_row.find( '.ai4seo-last-count-tooltip :focus' ).length) {
+					$focused_row.children( 'a' ).trigger( 'focus' );
+				}
+				$status_filter_list.find( '.ai4seo-last-count-tooltip' ).each( function () {
+					const $row = jQuery( this ).parent();
+					const count = response.status_counts[$row.attr( 'class' )];
+					if (ai4seo_is_confirmed_filter_count( count )) {
+						$row.find( 'a .count' ).text( '(' + ai4seo_format_number_i18n( count ) + ')' );
+						jQuery( this ).remove();
+					}
+				} );
+				$status_filter_list.removeAttr( 'data-ai4seo-refresh-counts' );
+				ai4seo_display_last_filter_counts( $status_filter_list );
+				return;
+			}
+			const status_filter_html = String( response?.status_filter_html || '' );
+			const should_show_retry_all_failed_button = response?.show_retry_all_failed_button === true;
+
+			if (status_filter_html !== '') {
+				$status_filter_list.html( status_filter_html );
+			}
+
+			ai4seo_display_last_filter_counts( $status_filter_list );
+			if (refresh) {
+				const $controls = $status_filter_list.closest( '.ai4seo-content-list-controls' );
+				$controls.prepend( response.quality_notice );
+				if (focused_status && status_filter_html !== '') {
+					const $link = $status_filter_list.children().filter( function () { return this.className === focused_status; } ).children( 'a' ).first();
+					if ($link.length) {
+						$link.trigger( 'focus' );
+					} else {
+						$controls.find( '.ai4seo-content-list-quality' ).first().attr( 'tabindex', '-1' ).trigger( 'focus' );
+					}
+				}
+				$status_filter_list.removeAttr( 'data-ai4seo-refresh-counts' );
+			} else {
 				ai4seo_set_content_type_retry_all_failed_button_visibility( $status_filter_list, should_show_retry_all_failed_button );
+			}
 
-				$status_filter_list.removeAttr( 'data-ai4seo-defer-status-filters' );
-                }
-            )
-			.catch(
-                function (error) {
-				// Keep the cheap initial All count visible and leave row actions usable when hydration fails.
-				if (!$status_filter_list.get( 0 )?.isConnected || $status_filter_list.data( 'ai4seo-status-request' ) !== hydration_request) {
-					return;
-				}
-				ai4seo_show_content_type_status_filter_hydration_error( $status_filter_list, error );
-				$status_filter_list.removeAttr( 'data-ai4seo-defer-status-filters' );
-                }
-            )
-			.finally(
-                function () {
-				if ($status_filter_list.data( 'ai4seo-status-request' ) === hydration_request) {
-					$status_filter_list.removeAttr( 'data-ai4seo-status-filters-loading' );
-				}
-                }
-            );
-        }
-    );
+			$status_filter_list.removeAttr( 'data-ai4seo-defer-status-filters' );
+		} )
+		.catch( function (error) {
+			// Keep the cheap initial All count visible and leave row actions usable when hydration fails.
+			if (!is_current_request()) {
+				return;
+			}
+			ai4seo_show_content_type_status_filter_hydration_error( $status_filter_list, error );
+			if (refresh) {
+				ai4seo_stop_filter_count_refresh( $status_filter_list, true );
+			}
+			$status_filter_list.removeAttr( 'data-ai4seo-refresh-counts' );
+			$status_filter_list.removeAttr( 'data-ai4seo-defer-status-filters' );
+		} )
+		.finally( function () {
+			if ($status_filter_list.data( 'ai4seo-status-request' ) === hydration_request) {
+				$status_filter_list.removeAttr( 'data-ai4seo-status-filters-loading' );
+			}
+		} );
 }
 
 // =========================================================================================== \\
@@ -11914,7 +12085,7 @@ function ai4seo_get_generated_data_reset_post_type_checkboxes_html(options, chec
 		: 'ai4seo-generated-data-reset-full-reset-note ai4seo-display-none';
 
 	checkboxes_html += "<div class='" + ai4seo_escape_html( note_css_class + ' ' + note_context_class ) + "' role='status'>";
-	checkboxes_html += ai4seo_escape_html( wp.i18n.__( 'All generated data will be removed because every entry type is selected.', 'ai-for-seo' ) );
+	checkboxes_html += ai4seo_escape_html( wp.i18n.__( 'Generated data will be removed for all entry types shown here. Manually written or edited SEO fields will be kept.', 'ai-for-seo' ) );
 	checkboxes_html += '</div>';
 
 	checkboxes_html += '</div>';
@@ -12258,8 +12429,8 @@ function ai4seo_portal_editor_tooltip($tooltip, $tooltip_holder) {
 		return false;
 	}
 
-	// Coverage details and dashboard help need viewport bounds outside scaled charts, cards and tables.
-	if (!$tooltip_holder.hasClass( 'ai4seo-coverage-tooltip-holder' ) && !$tooltip_holder.hasClass( 'ai4seo-chart-count-tooltip' ) && !ai4seo_exists_$( $tooltip_holder.closest( '.ai4seo-editor-workspace-modal, .ai4seo-license-resend-modal, .ai4seo-dashboard-statistics-intro' ) )) {
+	// Keep tooltips in charts, cards and scroll regions within the viewport.
+	if (!$tooltip_holder.hasClass( 'ai4seo-coverage-tooltip-holder' ) && !$tooltip_holder.hasClass( 'ai4seo-chart-count-tooltip' ) && !ai4seo_exists_$( $tooltip_holder.closest( '.ai4seo-editor-workspace-modal, .ai4seo-license-resend-modal, .ai4seo-dashboard-statistics-intro, .ai4seo-last-count-tooltip, .ai4seo-background-activity' ) )) {
 		return false;
 	}
 
@@ -12277,6 +12448,7 @@ function ai4seo_portal_editor_tooltip($tooltip, $tooltip_holder) {
 	tooltip_document.body.appendChild( tooltip_element );
 	$tooltip
 		.addClass( 'ai4seo-tooltip-portal' )
+		.toggleClass( 'ai4seo-filter-count-popup', $tooltip_holder.parent().hasClass( 'ai4seo-last-count-tooltip' ) )
 		.toggleClass( 'ai4seo-tooltip-portal-custom-instructions', $tooltip_holder.hasClass( 'ai4seo-custom-instructions-examples' ) )
 		.off( '.ai4seo-tooltip-portal' )
 		.on(
@@ -12333,7 +12505,7 @@ function ai4seo_restore_portaled_tooltip($tooltip) {
 	delete tooltip_element.ai4seo_tooltip_original_parent;
 	delete tooltip_element.ai4seo_tooltip_original_next_sibling;
 	$tooltip
-		.removeClass( 'ai4seo-tooltip-portal ai4seo-tooltip-portal-custom-instructions show-above show-below' )
+		.removeClass( 'ai4seo-tooltip-portal ai4seo-tooltip-portal-custom-instructions ai4seo-filter-count-popup show-above show-below' )
 		.off( '.ai4seo-tooltip-portal' )
 		.css(
 			{
@@ -22522,12 +22694,14 @@ function ai4seo_save_anything($submit_button, validation_function, success_funct
 							)
 						);
 						ai4seo_open_generic_success_notification_modal( $content, '', {headline: wp.i18n.__( 'Texts saved', 'ai-for-seo' )} );
+					} else if (response?.notification_preferences?.conflict) {
+						ai4seo_show_notification_preference_sync_warning( response.notification_preferences );
 					} else if (response?.settings_save?.warnings?.length) {
 						const $notice = jQuery('<div>').append(jQuery('<p>').text(wp.i18n.__('Your settings have been saved. You do not need to save them again.', 'ai-for-seo')));
 						response.settings_save.warnings.forEach(message => $notice.append(jQuery('<p>', {class: 'notice notice-info'}).text(message)));
 						ai4seo_open_generic_success_notification_modal($notice, '', {headline: wp.i18n.__('Settings saved', 'ai-for-seo')});
 					} else if (response?.notification_preferences?.sync_pending) {
-						ai4seo_show_warning_toast( wp.i18n.__( 'Display settings saved locally. Personal offer preferences are still awaiting synchronization.', 'ai-for-seo' ) );
+						ai4seo_show_notification_preference_sync_warning( response.notification_preferences );
 					} else {
 						ai4seo_show_generic_saved_successfully_toast();
 					}
@@ -23827,13 +24001,8 @@ function ai4seo_refresh_tos_accept_button_state() {
 		return;
 	}
 
-	if (accepted_tos) {
-		// remove ai4seo-inactive-button class, add ai4seo-primary-button class.
-		$accept_button.removeClass( 'ai4seo-inactive-button' ).addClass( 'ai4seo-primary-button' );
-	} else {
-		// add ai4seo-inactive-button class, remove ai4seo-primary-button class.
-		$accept_button.addClass( 'ai4seo-inactive-button' ).removeClass( 'ai4seo-primary-button' );
-	}
+	$accept_button.toggleClass( 'ai4seo-inactive-button', !accepted_tos );
+	$accept_button.toggleClass( 'ai4seo-primary-button', Boolean( accepted_tos ) );
 }
 
 // =========================================================================================== \\
@@ -24752,14 +24921,15 @@ function ai4seo_init_settings_section_navigation() {
 
 	// A direct setting link reveals its row without saving a preference or changing the setting value.
 	const focus_linked_setting = function () {
-		if (window.location.hash !== '#ai4seo-deep-search-setting') {
+		const target_id = window.location.hash.substring( 1 );
+		if (![ 'ai4seo-deep-search-setting', 'ai4seo-natural-title-index' ].includes( target_id )) {
 			return;
 		}
-		const $setting_row = ai4seo_normalize_$( '#ai4seo-deep-search-setting' );
+		const $setting_row = ai4seo_normalize_$( document.getElementById( target_id ) );
 		if (!ai4seo_exists_$( $setting_row )) {
 			return;
 		}
-		ai4seo_focus_settings_search_item( $navigation, {target_id: 'ai4seo-deep-search-setting', is_advanced: true} );
+		ai4seo_focus_settings_search_item( $navigation, {target_id: target_id, is_advanced: true} );
 	};
 	$window.off( 'hashchange.ai4seo-linked-setting' ).on( 'hashchange.ai4seo-linked-setting', focus_linked_setting );
 	setTimeout( focus_linked_setting, 100 );
@@ -25789,11 +25959,7 @@ function ai4seo_clear_debug_message_log($submit) {
 				// Reuse the server-rendered empty-state class so cleared logs keep the same spacing as initial page loads.
 				$log_container.html( "<p class='ai4seo-debug-message-log-empty-message'>" + wp.i18n.__( 'No debug messages recorded yet. Entries stored with \"Store in the database\" will appear here.', 'ai-for-seo' ) + '</p>' );
 			}
-			const $copy_button = ai4seo_normalize_$( '.ai4seo-debug-log-copy-button' );
-			if (ai4seo_exists_$( $copy_button )) {
-				$copy_button.attr( 'data-clipboard-text', '' );
-			}
-			ai4seo_init_copy_to_clipboard( $copy_button );
+			jQuery( '.ai4seo-help-debug-log-buttons' ).remove();
 			ai4seo_show_success_toast( wp.i18n.__( 'Debug log cleared.', 'ai-for-seo' ) );
 			ai4seo_close_notification_modal();
             }
@@ -25854,6 +26020,17 @@ function ai4seo_confirm_reset_plugin_data() {
 		}
 	}
 
+	if (jQuery( '#ai4seo-troubleshooting-reset-indexes' ).is( ':checked' )) {
+		ai4seo_notification_modal_message += jQuery( '#ai4seo-troubleshooting-reset-indexes' ).siblings( '.ai4seo-tooltip-holder' ).find( '[role="tooltip"]' ).html() + '<br><br>';
+		jQuery( "input[name='ai4seo-troubleshooting-reset-checkbox[]']:checked" ).each( function () {
+			const label = this.labels && this.labels[0];
+			if (label) {
+				ai4seo_notification_modal_message += jQuery( '<div>' ).text( label.textContent ).html() + '<br>';
+			}
+		} );
+		ai4seo_notification_modal_message += '<br>';
+	}
+
 	ai4seo_notification_modal_message += wp.i18n.__( 'Are you sure you want to reset the selected plugin data?', 'ai-for-seo' );
 
 	ai4seo_open_notification_modal(
@@ -25889,6 +26066,8 @@ function ai4seo_decode_escaped_html(escapedHtml) {
 function ai4seo_reset_plugin_data() {
 	ai4seo_close_notification_modal();
 
+	const $indexes = jQuery( '#ai4seo-troubleshooting-reset-indexes' );
+	const reset_indexes = $indexes.is( ':checked' );
 	const $reset_cache_checkbox = ai4seo_normalize_$( '#ai4seo-troubleshooting-reset-cache' );
 	const $reset_notifications_checkbox = ai4seo_normalize_$( '#ai4seo-troubleshooting-reset-notifications' );
 	const $reset_environmental_variables_checkbox = ai4seo_normalize_$( '#ai4seo-troubleshooting-reset-env' );
@@ -25904,7 +26083,7 @@ function ai4seo_reset_plugin_data() {
 	let reset_metadata = reset_metadata_post_types.length > 0;
 
 	// Check if at least one option is selected.
-	if (!reset_cache && !reset_notifications && !reset_environmental_variables && !reset_settings && !reset_metadata) {
+	if (!reset_indexes && !reset_cache && !reset_notifications && !reset_environmental_variables && !reset_settings && !reset_metadata) {
 		ai4seo_open_notification_modal(
 			wp.i18n.__( 'Oops...', 'ai-for-seo' ),
 			wp.i18n.__( 'Please select at least one option to reset.', 'ai-for-seo' ),
@@ -25931,6 +26110,11 @@ function ai4seo_reset_plugin_data() {
 		ai4seo_reset_metadata_is_full_reset: reset_metadata_is_full_reset,
 		ai4seo_reset_metadata_post_types: reset_metadata_post_types
 	};
+	if (reset_indexes) {
+		ajax_parameter.ai4seo_reset_indexes = true;
+		ajax_parameter.index_request = $indexes.attr( 'data-request' );
+		ajax_parameter.previous_request = $indexes.attr( 'data-previous-request' );
+	}
 
 	// show loading toast.
 	ai4seo_show_loading_toast( wp.i18n.__( 'Resetting plugin data...', 'ai-for-seo' ) );
@@ -25938,8 +26122,15 @@ function ai4seo_reset_plugin_data() {
 	ai4seo_perform_ajax_call( 'ai4seo_reset_plugin_data', ajax_parameter )
 		.then(
             () => {
-			ai4seo_show_success_toast( wp.i18n.__( 'The plugin data has been reset successfully.', 'ai-for-seo' ) );
 			ai4seo_set_unsaved_changes_state( $reset_button, false );
+			if (reset_indexes) {
+				// A fragment-only navigation would reuse the old status and reset receipt.
+				const target = new URL( jQuery( '#ai4seo-debug-operation-form' ).attr( 'action' ), window.location.href );
+				target.hash = '';
+				window.location.assign( target.href );
+			} else {
+				ai4seo_show_success_toast( wp.i18n.__( 'The plugin data has been reset successfully.', 'ai-for-seo' ) );
+			}
             }
         )
 		.catch(
@@ -26238,6 +26429,14 @@ function ai4seo_apply_notification_preference_response(response, saved_key = nul
 	if (!preferences.values.show_menu_counters) { jQuery( '.ai4seo-menu-notification-count, .ai4seo-menu-counter' ).remove(); }
 }
 
+/** Explain why a locally saved offer preference still needs synchronization. */
+function ai4seo_show_notification_preference_sync_warning(preferences) {
+	const message = preferences.conflict
+		? wp.i18n.__( 'Offer preferences changed on another installation. Review your choices in Account and confirm before saving again.', 'ai-for-seo' )
+		: wp.i18n.__( 'Display settings saved locally. Personal offer preferences are still awaiting synchronization.', 'ai-for-seo' );
+	ai4seo_show_warning_toast( message );
+}
+
 /** Persist one surface choice immediately, without submitting the surrounding Account form. */
 function ai4seo_disable_offer_notifications($button) {
 	$button = ai4seo_normalize_$( $button );
@@ -26257,8 +26456,9 @@ function ai4seo_disable_offer_notifications($button) {
 		ai4seo_save_anything_payload_encoding: 'base64_json',
 	} ) ).then( response => {
 		ai4seo_apply_notification_preference_response( response, key );
-		if (response?.notification_preferences?.sync_pending) {
-			ai4seo_show_warning_toast( wp.i18n.__( 'Display settings saved locally. Personal offer preferences are still awaiting synchronization.', 'ai-for-seo' ) );
+		const preferences = response?.notification_preferences;
+		if (preferences?.conflict || preferences?.sync_pending) {
+			ai4seo_show_notification_preference_sync_warning( preferences );
 		} else {
 			ai4seo_show_success_toast( wp.i18n.__( 'Offers at this location are now turned off. You can enable them again in your account settings.', 'ai-for-seo' ) );
 		}

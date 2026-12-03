@@ -219,6 +219,15 @@ function ai4seo_render_activation_preferences(): void {
 		'expected_revision' => (int) ( $permission['preferences_revision'] ?? 0 ),
 	);
 	echo '<div id="ai4seo-activation-preferences" class="ai4seo-activation-preferences">';
+	// Sign the displayed draft alongside the remote baseline so unrelated saves can recognize untouched fields.
+	$state = ai4seo_read_environmental_variable( AI4SEO_ENVIRONMENTAL_VARIABLE_NOTIFICATION_PREFERENCES );
+	$draft = array();
+	if ( ai4seo_has_account_notification_conflict( $state ) ) {
+		$draft = array_intersect_key( array_merge( $state['pending'], $state['next'] ?? array() ), array_flip( array( 'email', 'country', 'address' ) ) );
+		if ( $draft ) {
+			$original['displayed'] = $draft;
+		}
+	}
 	echo '<input type="hidden" name="ai4seo_activation_original" value="' . esc_attr( wp_json_encode( $original ) ) . '">';
 	echo '<input type="hidden" name="ai4seo_activation_signature" value="' . esc_attr( ai4seo_get_activation_preferences_signature( $original ) ) . '">';
 	echo '<input type="hidden" name="ai4seo_activation_consent_version" value="' . esc_attr( $original['consent_version'] ) . '">';
@@ -226,7 +235,7 @@ function ai4seo_render_activation_preferences(): void {
 	echo '<span class="ai4seo-form-item-label">' . esc_html__( 'Optional email communication', 'ai-for-seo' ) . ':</span>';
 	echo '<div class="ai4seo-form-item-input-wrapper">';
 	/* translators: %s: Plugin name. */
-	echo '<label for="ai4seo-activation-email">' . esc_html( sprintf( __( 'I agree to receive emails from %s about personalized offers, product updates and announcements. My email address must first be confirmed.', 'ai-for-seo' ), AI4SEO_PLUGIN_NAME ) ) . ' <input type="checkbox" id="ai4seo-activation-email" name="ai4seo_activation_email" class="ai4seo-single-checkbox ai4seo-lockable" ' . checked( $original['email'], true, false ) . '></label>';
+	echo '<label for="ai4seo-activation-email">' . esc_html( sprintf( __( 'I agree to receive emails from %s about personalized offers, product updates and announcements. My email address must first be confirmed.', 'ai-for-seo' ), AI4SEO_PLUGIN_NAME ) ) . ' <input type="checkbox" id="ai4seo-activation-email" name="ai4seo_activation_email" class="ai4seo-single-checkbox ai4seo-lockable" ' . checked( $draft['email'] ?? $original['email'], true, false ) . '></label>';
 	echo '<p class="ai4seo-form-item-description">' . esc_html__( 'Offers may be personalized using this website’s reported credit requirements. You can withdraw your email consent at any time without affecting plugin access.', 'ai-for-seo' );
 	echo ' ' . esc_html__( 'More information:', 'ai-for-seo' ) . ' <a href="' . esc_url( AI4SEO_PRIVACY_POLICY_URL ) . '" target="_blank" rel="noopener noreferrer">' . esc_html__( 'Privacy policy', 'ai-for-seo' ) . '</a></p></div></div>';
 	echo '<div class="ai4seo-form-item">';
@@ -234,7 +243,7 @@ function ai4seo_render_activation_preferences(): void {
 	echo '<div class="ai4seo-form-item-input-wrapper"><select id="ai4seo-activation-country" class="ai4seo-lockable" name="ai4seo_activation_country" autocomplete="country">';
 	$countries = ai4seo_get_country_names();
 	asort( $countries, SORT_NATURAL | SORT_FLAG_CASE );
-	$selected_country = strtoupper( trim( (string) ( $permission['country'] ?? '' ) ) );
+	$selected_country = strtoupper( trim( $draft['country'] ?? $original['country'] ) );
 	echo '<option value=""' . selected( isset( $countries[ $selected_country ] ), false, false ) . '>' . esc_html__( 'Select your country', 'ai-for-seo' ) . '</option>';
 	foreach ( $countries as $country_code => $country_name ) {
 		echo '<option value="' . esc_attr( $country_code ) . '"' . selected( $selected_country, $country_code, false ) . '>' . esc_html( $country_name ) . '</option>';
@@ -242,7 +251,7 @@ function ai4seo_render_activation_preferences(): void {
 	echo '</select></div></div>';
 	echo '<div class="ai4seo-form-item">';
 	echo '<label for="ai4seo-activation-address">' . esc_html__( 'Your email address', 'ai-for-seo' ) . ':</label>';
-	echo '<div class="ai4seo-form-item-input-wrapper"><input type="email" id="ai4seo-activation-address" class="ai4seo-textfield ai4seo-lockable" name="ai4seo_activation_address" autocomplete="email" value="' . esc_attr( (string) ( $permission['email'] ?? '' ) ) . '">';
+	echo '<div class="ai4seo-form-item-input-wrapper"><input type="email" id="ai4seo-activation-address" class="ai4seo-textfield ai4seo-lockable" name="ai4seo_activation_address" autocomplete="email" value="' . esc_attr( $draft['address'] ?? $original['address'] ) . '">';
 	if ( ! empty( $permission['email_consented_at'] ) && empty( $permission['email_confirmed_at'] ) ) {
 		echo '<p class="ai4seo-form-item-description">' . esc_html__( 'Please confirm your email address using the link in the confirmation email.', 'ai-for-seo' ) . '</p>';
 	}
